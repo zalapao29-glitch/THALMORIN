@@ -1,0 +1,1845 @@
+import { ERA_ROMAN, FACTIONS, getEffectiveBlueprint } from './factions';
+import { getUnitSprite } from './spriteLoader';
+import { Era, FactionId, UnitBlueprint, UnitInstance } from './types';
+
+/**
+ * Renders a large 2.5D tabletop wargame miniature (or external PNG sprite from /sprites/)
+ * centered at ground anchor (x, y), overlapping the top edge of its hex tile for 2.5D height.
+ */
+export function drawUnitToken(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  unit: UnitInstance,
+  era: Era,
+  isSelected: boolean,
+  timeMs: number,
+  scale = 1.14,
+  inCity = false
+) {
+  const faction = FACTIONS[unit.factionId];
+  const bp = getEffectiveBlueprint(unit.factionId, era, unit.slot === 'primary' ? 0 : 1);
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+
+  const bob = bp.flying ? Math.sin(timeMs * 0.0042 + unit.col * 1.3 + unit.row) * 2.5 : 0;
+
+  // 1. Grounded Dark Contact Shadow directly beneath the miniature
+  ctx.save();
+  const contactGrad = ctx.createRadialGradient(0, 14, 2, 0, 14, 23);
+  contactGrad.addColorStop(0, 'rgba(0, 0, 0, 0.78)');
+  contactGrad.addColorStop(0.6, 'rgba(0, 0, 0, 0.42)');
+  contactGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = contactGrad;
+  ctx.beginPath();
+  ctx.ellipse(1.5, 14.5, 22, 9.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // 2. Sculpted Forged-Iron Baseplate & Faction Rim Glow
+  ctx.save();
+  ctx.translate(0, 12);
+  const discGrad = ctx.createRadialGradient(-4, -2, 2, 0, 0, 19);
+  discGrad.addColorStop(0, '#46505e');
+  discGrad.addColorStop(0.65, '#1d232d');
+  discGrad.addColorStop(1, '#090b10');
+  ctx.fillStyle = discGrad;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 18.5, 7.6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = isSelected ? '#f5d78e' : faction.color;
+  ctx.lineWidth = isSelected ? 2.2 : 1.5;
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+  ctx.lineWidth = 0.75;
+  ctx.beginPath();
+  ctx.ellipse(0, -0.5, 15.5, 5.6, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  // 3. Faction Rim Backlight Aura
+  ctx.save();
+  ctx.translate(0, bob);
+  const aura = ctx.createRadialGradient(0, -7, 3, 0, -7, 29);
+  aura.addColorStop(0, faction.colorSoft);
+  aura.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = aura;
+  ctx.beginPath();
+  ctx.arc(0, -7, 29, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 4. External High-Res Sprite OR Multi-Layered Illustrated Miniature
+  const externalSprite = unit.isMinion
+    ? null
+    : getUnitSprite(unit.factionId, era, unit.slot, bp.isRanged);
+
+  if (externalSprite) {
+    const spriteH = 54;
+    const aspect = externalSprite.naturalWidth / Math.max(1, externalSprite.naturalHeight);
+    const spriteW = spriteH * aspect;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(externalSprite, -spriteW / 2, 13 - spriteH, spriteW, spriteH);
+  } else {
+    drawMiniatureArtwork(
+      ctx,
+      unit.factionId,
+      era,
+      bp,
+      faction.color,
+      faction.colorGlow,
+      timeMs,
+      unit.isMinion
+    );
+  }
+  ctx.restore();
+
+  // 5. Ready-to-Act Gold Diamond
+  if (unit.movesLeft > 0 || !unit.hasAttacked) {
+    ctx.save();
+    ctx.fillStyle = '#f2d28a';
+    ctx.strokeStyle = '#090b0f';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(19, -29);
+    ctx.lineTo(23.5, -24.5);
+    ctx.lineTo(19, -20);
+    ctx.lineTo(14.5, -24.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 6. Veterancy Chevrons
+  if (unit.veterancy > 0) {
+    ctx.save();
+    ctx.fillStyle = '#f5c451';
+    ctx.strokeStyle = '#090b0f';
+    ctx.lineWidth = 0.9;
+    for (let v = 0; v < Math.min(3, unit.veterancy); v++) {
+      const vx = -18 + v * 5.2;
+      const vy = -27;
+      ctx.beginPath();
+      ctx.moveTo(vx, vy - 2.8);
+      ctx.lineTo(vx + 2.2, vy + 1.8);
+      ctx.lineTo(vx, vy + 0.4);
+      ctx.lineTo(vx - 2.2, vy + 1.8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 7. Crisp Segmented Unit HP Bar
+  const barW = 32;
+  const barH = 4.6;
+  const bx = -barW / 2;
+  const by = -35;
+  const hpRatio = Math.max(0, Math.min(1, unit.hp / unit.maxHp));
+
+  ctx.fillStyle = '#07090d';
+  ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+  ctx.fillStyle = '#1b212b';
+  ctx.fillRect(bx, by, barW, barH);
+  ctx.fillStyle = faction.color;
+  ctx.fillRect(bx, by, barW * hpRatio, barH);
+  ctx.fillStyle = 'rgba(255,255,255,0.22)';
+  ctx.fillRect(bx, by, barW * hpRatio, 1.4);
+
+  // 8. Era Roman Crest on Baseplate Left
+  ctx.fillStyle = '#0f141c';
+  ctx.strokeStyle = '#8b7039';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(-16.5, 10, 5.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#f0dec0';
+  ctx.font = 'bold 6.5px "Cinzel", serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(unit.isMinion ? 'M' : ERA_ROMAN[era], -16.5, 10.5);
+
+  if (inCity) {
+    ctx.fillStyle = '#0d1117';
+    ctx.strokeStyle = faction.color;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(-14, 15, 28, 8, 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#e5e0d5';
+    ctx.font = 'bold 5.2px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText('GARRISON', 0, 19.3);
+  }
+
+  ctx.restore();
+}
+
+function drawMiniatureArtwork(
+  ctx: CanvasRenderingContext2D,
+  factionId: FactionId,
+  era: Era,
+  bp: UnitBlueprint,
+  primary: string,
+  glow: string,
+  timeMs: number,
+  isMinion?: boolean
+) {
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  if (isMinion) {
+    drawSkeletonWarrior(ctx, primary, glow, true);
+    return;
+  }
+
+  const sil = bp.silhouette;
+
+  switch (factionId) {
+    case 'terran':
+      if (sil === 'terran_sword') drawTerranKnight(ctx, primary, glow);
+      else if (sil === 'terran_bow') drawTerranLongbow(ctx, primary, glow);
+      else if (sil === 'terran_musket') drawTerranMusketeer(ctx, primary, glow);
+      else if (sil === 'terran_cannon') drawBrassCannon(ctx, primary, glow);
+      else if (sil === 'terran_steamtank') drawSteamTank(ctx, primary, glow);
+      else if (sil === 'terran_airship') drawWarZeppelin(ctx, primary, glow);
+      else if (sil === 'terran_mbt') drawModernTank(ctx, primary, glow);
+      else if (sil === 'terran_jet') drawStrikeJet(ctx, primary, glow);
+      else if (sil === 'terran_mech') drawCyberMech(ctx, primary, glow);
+      else drawRailgunWalker(ctx, primary, glow);
+      break;
+
+    case 'sylvan':
+      if (sil === 'sylvan_ranger') drawSylvanArcher(ctx, primary, glow);
+      else if (sil === 'sylvan_treant') drawHornedTreant(ctx, primary, glow);
+      else if (sil === 'sylvan_mage') drawArcaneMage(ctx, primary, glow, false);
+      else if (sil === 'sylvan_golem') drawRuneGolem(ctx, primary, glow, '#4d7c0f');
+      else if (sil === 'sylvan_spellblade') drawWingedSpellblade(ctx, primary, glow);
+      else if (sil === 'sylvan_prism') drawFloatingCrystal(ctx, primary, glow, timeMs);
+      else if (sil === 'sylvan_archmage') drawArcaneMage(ctx, primary, glow, true);
+      else if (sil === 'sylvan_phoenix') drawBlazingPhoenix(ctx, primary, glow);
+      else if (sil === 'sylvan_avatar') drawAstralAvatar(ctx, primary, glow);
+      else drawCrystalCitadel(ctx, primary, glow);
+      break;
+
+    case 'devourer':
+      if (sil === 'hive_ravager' || sil === 'hive_beetle') drawChitinBeast(ctx, primary, glow, sil === 'hive_beetle');
+      else if (sil === 'hive_spitter') drawAcidSpitter(ctx, primary, glow);
+      else if (sil === 'hive_screecher') drawWingedScreecher(ctx, primary, glow);
+      else if (sil === 'hive_wyrm') drawGiantSandworm(ctx, primary, glow);
+      else if (sil === 'hive_mortar' || sil === 'hive_sporebeast') drawBioArtillery(ctx, primary, glow, sil === 'hive_sporebeast');
+      else if (sil === 'hive_kaiju') drawBioKaiju(ctx, primary, glow);
+      else if (sil === 'hive_leviathan') drawWorldLeviathan(ctx, primary, glow);
+      else drawBroodQueen(ctx, primary, glow);
+      break;
+
+    case 'ironforge':
+      if (sil === 'dwarf_shield' || sil === 'dwarf_runeplate') drawDwarfWarrior(ctx, primary, glow, sil === 'dwarf_runeplate');
+      else if (sil === 'dwarf_axethrower') drawDwarfAxeThrower(ctx, primary, glow);
+      else if (sil === 'dwarf_mortar') drawDwarfMortar(ctx, primary, glow);
+      else if (sil === 'dwarf_drill') drawDrillTank(ctx, primary, glow);
+      else if (sil === 'dwarf_rail') drawArmoredLocomotive(ctx, primary, glow);
+      else if (sil === 'dwarf_golem') drawRuneGolem(ctx, primary, glow, '#92400e');
+      else if (sil === 'dwarf_thermal' || sil === 'dwarf_atom') drawHeavySiegeCannon(ctx, primary, glow, era === 5);
+      else drawWalkingBastion(ctx, primary, glow);
+      break;
+
+    case 'necropolis':
+      if (sil === 'necro_skeleton') drawSkeletonWarrior(ctx, primary, glow, false);
+      else if (sil === 'necro_ghoul') drawArmoredGhoul(ctx, primary, glow);
+      else if (sil === 'necro_banshee') drawWailingBanshee(ctx, primary, glow);
+      else if (sil === 'necro_rider' || sil === 'necro_knight') drawDreadRider(ctx, primary, glow, era >= 4);
+      else if (sil === 'necro_abom') drawFleshAbomination(ctx, primary, glow);
+      else if (sil === 'necro_hearse') drawPlagueHearse(ctx, primary, glow);
+      else if (sil === 'necro_dragon') drawBoneDragon(ctx, primary, glow);
+      else if (sil === 'necro_citadel') drawSoulCitadel(ctx, primary, glow);
+      else drawLichSovereign(ctx, primary, glow);
+      break;
+
+    case 'draconic':
+      if (sil === 'drake_vanguard' || sil === 'drake_guard') drawDragonbornHalberd(ctx, primary, glow, era >= 3);
+      else if (sil === 'drake_wyvern') drawDragonModel(ctx, primary, glow, 1);
+      else if (sil === 'drake_knight') drawDreadRider(ctx, primary, glow, true, true);
+      else if (sil === 'drake_pyro') drawFlamePyromancer(ctx, primary, glow);
+      else if (sil === 'drake_fire' || sil === 'drake_cataclysm') drawDragonModel(ctx, primary, glow, 2);
+      else if (sil === 'drake_storm') drawDragonModel(ctx, primary, glow, 3, '#38bdf8');
+      else if (sil === 'drake_worldeater') drawDragonModel(ctx, primary, glow, 4);
+      else drawPrimordialAvatar(ctx, primary, glow);
+      break;
+  }
+}
+
+/* ============================================================================
+ * TERRAN EMPIRE MINIATURES (Eras 1-5)
+ * ========================================================================== */
+
+function drawTerranKnight(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.fillStyle = primary;
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(-10, -8);
+  ctx.lineTo(-14, 12);
+  ctx.lineTo(12, 12);
+  ctx.lineTo(9, -8);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  const plate = ctx.createLinearGradient(-9, -10, 9, 10);
+  plate.addColorStop(0, '#e2e8f0');
+  plate.addColorStop(0.5, '#64748b');
+  plate.addColorStop(1, '#334155');
+  ctx.fillStyle = plate;
+  ctx.fillRect(-7, -8, 14, 15);
+  ctx.strokeRect(-7, -8, 14, 15);
+  ctx.beginPath();
+  ctx.arc(-9, -6, 4.5, 0, Math.PI * 2);
+  ctx.arc(9, -6, 4.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.moveTo(-2, -22);
+  ctx.quadraticCurveTo(-12, -28, -14, -18);
+  ctx.quadraticCurveTo(-8, -16, -2, -18);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.beginPath();
+  ctx.arc(0, -14, 5.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(-3.5, -14);
+  ctx.lineTo(3.5, -14);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(10, 3);
+  ctx.lineTo(18, -19);
+  ctx.stroke();
+  ctx.strokeStyle = '#f1f5f9';
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+  ctx.strokeStyle = '#e2be73';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(7, -1);
+  ctx.lineTo(14, 2);
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(-16, -8);
+  ctx.lineTo(-4, -8);
+  ctx.lineTo(-4, 4);
+  ctx.lineTo(-10, 12);
+  ctx.lineTo(-16, 4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.moveTo(-10, -5);
+  ctx.lineTo(-7, 1);
+  ctx.lineTo(-10, 6);
+  ctx.lineTo(-13, 1);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawTerranLongbow(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = '#78350f';
+  ctx.save();
+  ctx.translate(-7, -8);
+  ctx.rotate(-0.3);
+  ctx.fillRect(-2.5, -6, 5, 13);
+  ctx.strokeRect(-2.5, -6, 5, 13);
+  ctx.restore();
+
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.moveTo(-8, 11);
+  ctx.lineTo(-6, -8);
+  ctx.lineTo(6, -8);
+  ctx.lineTo(8, 11);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#334155';
+  ctx.beginPath();
+  ctx.arc(0, -13, 5.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.moveTo(-6, -12);
+  ctx.lineTo(0, -21);
+  ctx.lineTo(6, -12);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = '#92400e';
+  ctx.lineWidth = 2.8;
+  ctx.beginPath();
+  ctx.arc(4, -3, 15, -Math.PI * 0.48, Math.PI * 0.48);
+  ctx.stroke();
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 0.9;
+  ctx.beginPath();
+  ctx.moveTo(4, -18);
+  ctx.lineTo(1, -3);
+  ctx.lineTo(4, 12);
+  ctx.stroke();
+  ctx.strokeStyle = glow;
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(1, -3);
+  ctx.lineTo(20, -3);
+  ctx.stroke();
+}
+
+function drawTerranMusketeer(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.moveTo(-10, 12);
+  ctx.lineTo(-7, -8);
+  ctx.lineTo(7, -8);
+  ctx.lineTo(10, 12);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(-6, -7);
+  ctx.lineTo(6, 7);
+  ctx.stroke();
+
+  ctx.fillStyle = '#e2c7a8';
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.arc(0, -12, 4.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#1e293b';
+  ctx.beginPath();
+  ctx.moveTo(-11, -14);
+  ctx.lineTo(0, -21);
+  ctx.lineTo(11, -14);
+  ctx.lineTo(6, -12);
+  ctx.lineTo(-6, -12);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.strokeStyle = '#e2be73';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  ctx.strokeStyle = '#78350f';
+  ctx.lineWidth = 3.2;
+  ctx.beginPath();
+  ctx.moveTo(-5, 2);
+  ctx.lineTo(10, -5);
+  ctx.stroke();
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(5, -3);
+  ctx.lineTo(20, -10);
+  ctx.stroke();
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(20, -10, 1.8, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawBrassCannon(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = '#78350f';
+  ctx.beginPath();
+  ctx.moveTo(-16, 10);
+  ctx.lineTo(-2, 1);
+  ctx.lineTo(4, 5);
+  ctx.lineTo(-12, 13);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.save();
+  ctx.translate(-2, -1);
+  ctx.rotate(-0.32);
+  const brass = ctx.createLinearGradient(0, -5, 0, 5);
+  brass.addColorStop(0, '#fcd34d');
+  brass.addColorStop(0.5, '#d97706');
+  brass.addColorStop(1, '#78350f');
+  ctx.fillStyle = brass;
+  ctx.beginPath();
+  ctx.moveTo(-9, -4.5);
+  ctx.lineTo(17, -3.2);
+  ctx.lineTo(17, 3.2);
+  ctx.lineTo(-9, 4.5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.fillStyle = '#451a03';
+  ctx.strokeStyle = '#94a3b8';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.arc(-2, 5, 8.5, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = '#b45309';
+  ctx.lineWidth = 1.4;
+  for (let i = 0; i < 6; i++) {
+    const a = (i * Math.PI) / 3;
+    ctx.beginPath();
+    ctx.moveTo(-2, 5);
+    ctx.lineTo(-2 + Math.cos(a) * 8, 5 + Math.sin(a) * 8);
+    ctx.stroke();
+  }
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.arc(-2, 5, 2.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(-14, 11, 2.5, 0, Math.PI * 2);
+  ctx.arc(-10, 11, 2.5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawSteamTank(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(-10, -19, 5, 11);
+  ctx.strokeRect(-10, -19, 5, 11);
+  ctx.fillStyle = 'rgba(203,213,225,0.45)';
+  ctx.beginPath();
+  ctx.arc(-8, -22, 3, 0, Math.PI * 2);
+  ctx.fill();
+
+  const iron = ctx.createLinearGradient(-15, -10, 15, 10);
+  iron.addColorStop(0, '#64748b');
+  iron.addColorStop(1, '#1e293b');
+  ctx.fillStyle = iron;
+  ctx.beginPath();
+  ctx.roundRect(-16, -8, 30, 14, 3);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.arc(0, -8, 8, Math.PI, 0);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillRect(6, -11, 15, 4);
+  ctx.strokeRect(6, -11, 15, 4);
+
+  ctx.fillStyle = '#0f172a';
+  ctx.beginPath();
+  ctx.roundRect(-18, 4, 36, 9, 4.5);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = glow;
+  for (let tx = -13; tx <= 13; tx += 6.5) {
+    ctx.beginPath();
+    ctx.arc(tx, 8.5, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawWarZeppelin(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.moveTo(-14, -9);
+  ctx.lineTo(-22, -18);
+  ctx.lineTo(-10, -14);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  const hull = ctx.createLinearGradient(0, -21, 0, -2);
+  hull.addColorStop(0, '#94a3b8');
+  hull.addColorStop(0.6, '#475569');
+  hull.addColorStop(1, '#1e293b');
+  ctx.fillStyle = hull;
+  ctx.beginPath();
+  ctx.ellipse(0, -11, 20, 9.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.fillRect(-16, -13, 32, 4);
+  ctx.fillStyle = '#78350f';
+  ctx.fillRect(-9, -1, 18, 6);
+  ctx.strokeRect(-9, -1, 18, 6);
+  ctx.fillStyle = glow;
+  ctx.fillRect(-6, 1, 3, 2);
+  ctx.fillRect(3, 1, 3, 2);
+}
+
+function drawModernTank(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = '#334155';
+  ctx.beginPath();
+  ctx.moveTo(-17, 5);
+  ctx.lineTo(-13, -3);
+  ctx.lineTo(15, -3);
+  ctx.lineTo(18, 5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.moveTo(-10, -3);
+  ctx.lineTo(-6, -11);
+  ctx.lineTo(8, -11);
+  ctx.lineTo(11, -3);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(8, -9, 16, 3);
+  ctx.strokeRect(8, -9, 16, 3);
+
+  ctx.fillStyle = '#0f172a';
+  ctx.beginPath();
+  ctx.roundRect(-18, 4, 36, 8, 4);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = glow;
+  ctx.fillRect(-14, 7, 28, 1.5);
+}
+
+function drawStrikeJet(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = '#f97316';
+  ctx.beginPath();
+  ctx.moveTo(-14, -4);
+  ctx.lineTo(-22, -2);
+  ctx.lineTo(-14, 0);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#475569';
+  ctx.beginPath();
+  ctx.moveTo(21, -4);
+  ctx.lineTo(-10, -17);
+  ctx.lineTo(-6, -4);
+  ctx.lineTo(-13, 9);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.moveTo(22, -4);
+  ctx.lineTo(-14, -7);
+  ctx.lineTo(-14, -1);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.ellipse(5, -5, 5, 2.2, 0, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawCyberMech(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(-10, -1, 6, 13);
+  ctx.strokeRect(-10, -1, 6, 13);
+  ctx.fillRect(4, -1, 6, 13);
+  ctx.strokeRect(4, -1, 6, 13);
+
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.moveTo(-14, -17);
+  ctx.lineTo(14, -17);
+  ctx.lineTo(10, 1);
+  ctx.lineTo(-10, 1);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(-5, -23, 10, 6);
+  ctx.strokeRect(-5, -23, 10, 6);
+  ctx.fillStyle = glow;
+  ctx.fillRect(-3.5, -21, 7, 2.2);
+  ctx.beginPath();
+  ctx.arc(0, -8, 3.8, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillRect(-19, -15, 5, 13);
+  ctx.strokeRect(-19, -15, 5, 13);
+  ctx.fillRect(14, -15, 5, 13);
+  ctx.strokeRect(14, -15, 5, 13);
+}
+
+function drawRailgunWalker(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = '#1e293b';
+  [-13, -5, 5, 13].forEach((lx) => {
+    ctx.beginPath();
+    ctx.moveTo(lx * 0.6, 0);
+    ctx.lineTo(lx, 13);
+    ctx.lineTo(lx + (lx < 0 ? -3 : 3), 13);
+    ctx.lineTo(lx * 0.6 + 2, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  });
+
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.roundRect(-14, -14, 28, 15, 3);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(-2, -20, 24, 4);
+  ctx.strokeRect(-2, -20, 24, 4);
+  ctx.fillRect(-2, -13, 24, 4);
+  ctx.strokeRect(-2, -13, 24, 4);
+
+  ctx.fillStyle = glow;
+  for (let cx = 4; cx <= 16; cx += 6) {
+    ctx.fillRect(cx, -20, 2.2, 11);
+  }
+}
+
+/* ============================================================================
+ * SYLVAN HIGHBORN MINIATURES (Eras 1-5)
+ * ========================================================================== */
+
+function drawSylvanArcher(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = '#065f46';
+  ctx.beginPath();
+  ctx.moveTo(-10, 12);
+  ctx.lineTo(-6, -10);
+  ctx.lineTo(6, -10);
+  ctx.lineTo(10, 12);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.fillRect(-5, -8, 10, 15);
+  ctx.strokeRect(-5, -8, 10, 15);
+
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.moveTo(-7, -11);
+  ctx.lineTo(0, -23);
+  ctx.lineTo(7, -11);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = '#e2be73';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(6, -18);
+  ctx.quadraticCurveTo(17, -9, 10, -2);
+  ctx.quadraticCurveTo(17, 5, 6, 13);
+  ctx.stroke();
+  ctx.strokeStyle = glow;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(1, -2);
+  ctx.lineTo(18, -2);
+  ctx.stroke();
+}
+
+function drawHornedTreant(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.5;
+  ctx.fillStyle = '#5c4033';
+  ctx.beginPath();
+  ctx.moveTo(-13, 12);
+  ctx.lineTo(-8, -14);
+  ctx.lineTo(8, -14);
+  ctx.lineTo(13, 12);
+  ctx.lineTo(4, 9);
+  ctx.lineTo(0, 13);
+  ctx.lineTo(-4, 9);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.arc(-9, -15, 6, 0, Math.PI * 2);
+  ctx.arc(9, -15, 6, 0, Math.PI * 2);
+  ctx.arc(0, -20, 7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = '#4a3228';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(-9, -8);
+  ctx.lineTo(-17, 2);
+  ctx.moveTo(9, -8);
+  ctx.lineTo(17, 2);
+  ctx.stroke();
+
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(-3, -10, 1.8, 0, Math.PI * 2);
+  ctx.arc(3, -10, 1.8, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawArcaneMage(ctx: CanvasRenderingContext2D, primary: string, glow: string, isArchmage: boolean) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  if (isArchmage) {
+    ctx.strokeStyle = '#e2be73';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.ellipse(0, -6, 19, 7, -0.3, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = primary;
+  ctx.strokeStyle = '#090b0f';
+  ctx.beginPath();
+  ctx.moveTo(-11, 13);
+  ctx.lineTo(-6, -10);
+  ctx.lineTo(6, -10);
+  ctx.lineTo(11, 13);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = '#e2be73';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(-7, -8);
+  ctx.lineTo(0, 2);
+  ctx.lineTo(7, -8);
+  ctx.stroke();
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.arc(0, -14, 4.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  if (isArchmage) {
+    ctx.fillStyle = '#f2d28a';
+    ctx.beginPath();
+    ctx.moveTo(-5, -18);
+    ctx.lineTo(-3, -24);
+    ctx.lineTo(0, -20);
+    ctx.lineTo(3, -24);
+    ctx.lineTo(5, -18);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  ctx.strokeStyle = '#92400e';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(11, 12);
+  ctx.lineTo(11, -18);
+  ctx.stroke();
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(11, -20, 4.2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawRuneGolem(ctx: CanvasRenderingContext2D, primary: string, glow: string, stoneHex: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.5;
+  ctx.fillStyle = stoneHex;
+  ctx.fillRect(-11, 1, 7, 12);
+  ctx.strokeRect(-11, 1, 7, 12);
+  ctx.fillRect(4, 1, 7, 12);
+  ctx.strokeRect(4, 1, 7, 12);
+
+  ctx.fillStyle = '#475569';
+  ctx.beginPath();
+  ctx.moveTo(-15, -16);
+  ctx.lineTo(15, -16);
+  ctx.lineTo(11, 2);
+  ctx.lineTo(-11, 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.fillRect(-20, -12, 6, 15);
+  ctx.strokeRect(-20, -12, 6, 15);
+  ctx.fillRect(14, -12, 6, 15);
+  ctx.strokeRect(14, -12, 6, 15);
+
+  ctx.strokeStyle = glow;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, -12);
+  ctx.lineTo(-5, -6);
+  ctx.lineTo(0, 0);
+  ctx.lineTo(5, -6);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.fillStyle = glow;
+  ctx.fillRect(-3, -20, 6, 3);
+}
+
+function drawWingedSpellblade(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.moveTo(-4, -8);
+  ctx.lineTo(-21, -21);
+  ctx.lineTo(-13, -1);
+  ctx.closePath();
+  ctx.moveTo(4, -8);
+  ctx.lineTo(21, -21);
+  ctx.lineTo(13, -1);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(-6, -10, 12, 18);
+  ctx.strokeRect(-6, -10, 12, 18);
+  ctx.fillStyle = primary;
+  ctx.fillRect(-4, -8, 8, 12);
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.beginPath();
+  ctx.arc(0, -14, 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = glow;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(8, 3);
+  ctx.lineTo(19, -18);
+  ctx.stroke();
+}
+
+function drawFloatingCrystal(ctx: CanvasRenderingContext2D, primary: string, glow: string, timeMs: number) {
+  ctx.save();
+  ctx.translate(0, -6);
+  ctx.rotate(timeMs * 0.0015);
+  ctx.strokeStyle = '#e2be73';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.arc(0, 0, 15, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.moveTo(0, -24);
+  ctx.lineTo(10, -7);
+  ctx.lineTo(0, 10);
+  ctx.lineTo(-10, -7);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.moveTo(0, -24);
+  ctx.lineTo(4, -7);
+  ctx.lineTo(0, 10);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawBlazingPhoenix(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.2;
+  const fire = ctx.createLinearGradient(-20, -20, 20, 5);
+  fire.addColorStop(0, '#f59e0b');
+  fire.addColorStop(0.5, '#ef4444');
+  fire.addColorStop(1, primary);
+  ctx.fillStyle = fire;
+  ctx.beginPath();
+  ctx.moveTo(0, -4);
+  ctx.lineTo(-22, -20);
+  ctx.lineTo(-16, -4);
+  ctx.lineTo(-20, 5);
+  ctx.lineTo(0, 2);
+  ctx.lineTo(20, 5);
+  ctx.lineTo(16, -4);
+  ctx.lineTo(22, -20);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.ellipse(0, -5, 5, 11, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+}
+
+function drawAstralAvatar(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#fef08a';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(0, -15, 11, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = glow;
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.moveTo(0, -8);
+  ctx.lineTo(-22, -19);
+  ctx.lineTo(-13, 4);
+  ctx.closePath();
+  ctx.moveTo(0, -8);
+  ctx.lineTo(22, -19);
+  ctx.lineTo(13, 4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.moveTo(-7, 11);
+  ctx.lineTo(-5, -13);
+  ctx.lineTo(5, -13);
+  ctx.lineTo(7, 11);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = '#fef9c3';
+  ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  ctx.moveTo(11, 13);
+  ctx.lineTo(11, -24);
+  ctx.stroke();
+}
+
+function drawCrystalCitadel(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = '#334155';
+  ctx.beginPath();
+  ctx.moveTo(-17, -2);
+  ctx.lineTo(17, -2);
+  ctx.lineTo(0, 14);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.fillRect(-13, -15, 6, 13);
+  ctx.strokeRect(-13, -15, 6, 13);
+  ctx.fillRect(7, -15, 6, 13);
+  ctx.strokeRect(7, -15, 6, 13);
+
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.moveTo(-6, -2);
+  ctx.lineTo(0, -27);
+  ctx.lineTo(6, -2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+}
+
+/* ============================================================================
+ * THE DEVOURER HIVE MINIATURES (Eras 1-5)
+ * ========================================================================== */
+
+function drawChitinBeast(ctx: CanvasRenderingContext2D, primary: string, glow: string, isBeetle: boolean) {
+  ctx.strokeStyle = '#3b0764';
+  ctx.lineWidth = 2.8;
+  [-1, 1].forEach((dir) => {
+    ctx.beginPath();
+    ctx.moveTo(dir * 6, 0);
+    ctx.lineTo(dir * 16, -4);
+    ctx.lineTo(dir * 18, 9);
+    ctx.moveTo(dir * 5, 4);
+    ctx.lineTo(dir * 14, 7);
+    ctx.lineTo(dir * 13, 14);
+    ctx.stroke();
+  });
+
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.ellipse(0, -3, isBeetle ? 13 : 10, 11, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.moveTo(-5, -13);
+  ctx.lineTo(-13, -23);
+  ctx.lineTo(-1, -14);
+  ctx.moveTo(5, -13);
+  ctx.lineTo(13, -23);
+  ctx.lineTo(1, -14);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#bef264';
+  ctx.beginPath();
+  ctx.arc(-4, -3, 1.8, 0, Math.PI * 2);
+  ctx.arc(4, -3, 1.8, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawAcidSpitter(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = '#84cc16';
+  ctx.beginPath();
+  ctx.ellipse(-6, 1, 9, 8, -0.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.ellipse(5, -5, 8, 6, 0.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(12, -8, 3, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawWingedScreecher(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.3;
+  ctx.fillStyle = '#581c87';
+  ctx.beginPath();
+  ctx.moveTo(0, -5);
+  ctx.lineTo(-21, -20);
+  ctx.lineTo(-14, 3);
+  ctx.closePath();
+  ctx.moveTo(0, -5);
+  ctx.lineTo(21, -20);
+  ctx.lineTo(14, 3);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.ellipse(0, -4, 5.5, 11, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(0, -15, 3, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawGiantSandworm(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.5;
+  ctx.fillStyle = '#44403c';
+  ctx.beginPath();
+  ctx.ellipse(0, 10, 17, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  for (let i = 0; i < 4; i++) {
+    ctx.fillStyle = i % 2 === 0 ? primary : '#6b21a8';
+    ctx.beginPath();
+    ctx.ellipse(Math.sin(i * 0.7) * 3, 6 - i * 6, 10 - i * 0.8, 5.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = '#1e1b4b';
+  ctx.beginPath();
+  ctx.arc(0, -16, 7.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(0, -16, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawBioArtillery(ctx: CanvasRenderingContext2D, primary: string, glow: string, isSpore: boolean) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.ellipse(0, 1, 15, 10, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = isSpore ? '#84cc16' : glow;
+  [-8, 0, 8].forEach((px) => {
+    ctx.beginPath();
+    ctx.arc(px, -10, isSpore ? 5.5 : 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  });
+}
+
+function drawBioKaiju(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.5;
+  ctx.fillStyle = '#3b0764';
+  ctx.fillRect(-15, 2, 6, 11);
+  ctx.strokeRect(-15, 2, 6, 11);
+  ctx.fillRect(-5, 3, 6, 10);
+  ctx.strokeRect(-5, 3, 6, 10);
+  ctx.fillRect(5, 3, 6, 10);
+  ctx.strokeRect(5, 3, 6, 10);
+  ctx.fillRect(11, 1, 6, 11);
+  ctx.strokeRect(11, 1, 6, 11);
+
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.ellipse(0, -3, 17, 10, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#a3e635';
+  for (let sx = -12; sx <= 8; sx += 6) {
+    ctx.beginPath();
+    ctx.moveTo(sx - 2, -10);
+    ctx.lineTo(sx, -22);
+    ctx.lineTo(sx + 3, -10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(14, -7, 6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+}
+
+function drawWorldLeviathan(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = '#4c1d95';
+  ctx.beginPath();
+  ctx.moveTo(0, -4);
+  ctx.lineTo(-23, -18);
+  ctx.lineTo(-17, 4);
+  ctx.closePath();
+  ctx.moveTo(0, -4);
+  ctx.lineTo(23, -18);
+  ctx.lineTo(17, 4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.ellipse(0, -3, 10, 14, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(0, -15, 5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawBroodQueen(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  drawWorldLeviathan(ctx, primary, glow);
+  ctx.strokeStyle = '#bef264';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-4, -19);
+  ctx.lineTo(-8, -26);
+  ctx.moveTo(4, -19);
+  ctx.lineTo(8, -26);
+  ctx.stroke();
+}
+
+/* ============================================================================
+ * IRONFORGE DWARVES MINIATURES (Eras 1-5)
+ * ========================================================================== */
+
+function drawDwarfWarrior(ctx: CanvasRenderingContext2D, primary: string, glow: string, isRunePlate: boolean) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.5;
+  ctx.fillStyle = isRunePlate ? primary : '#475569';
+  ctx.fillRect(-10, -8, 20, 18);
+  ctx.strokeRect(-10, -8, 20, 18);
+
+  ctx.fillStyle = '#d97706';
+  ctx.beginPath();
+  ctx.moveTo(-7, -9);
+  ctx.lineTo(0, 6);
+  ctx.lineTo(7, -9);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.beginPath();
+  ctx.arc(0, -13, 6, Math.PI, 0);
+  ctx.lineTo(6, -9);
+  ctx.lineTo(-6, -9);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#f2d28a';
+  ctx.beginPath();
+  ctx.moveTo(-6, -13);
+  ctx.lineTo(-13, -20);
+  ctx.lineTo(-4, -16);
+  ctx.moveTo(6, -13);
+  ctx.lineTo(13, -20);
+  ctx.lineTo(4, -16);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#334155';
+  ctx.strokeStyle = glow;
+  ctx.lineWidth = 1.6;
+  ctx.fillRect(-18, -10, 10, 21);
+  ctx.strokeRect(-18, -10, 10, 21);
+
+  ctx.strokeStyle = '#78350f';
+  ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  ctx.moveTo(12, 7);
+  ctx.lineTo(12, -16);
+  ctx.stroke();
+  ctx.fillStyle = glow;
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.3;
+  ctx.fillRect(6, -20, 12, 7);
+  ctx.strokeRect(6, -20, 12, 7);
+}
+
+function drawDwarfAxeThrower(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  drawDwarfWarrior(ctx, primary, glow, false);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.beginPath();
+  ctx.arc(15, -14, 5, -0.7, 0.7);
+  ctx.fill();
+}
+
+function drawDwarfMortar(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = '#475569';
+  ctx.fillRect(-15, 2, 30, 10);
+  ctx.strokeRect(-15, 2, 30, 10);
+
+  ctx.save();
+  ctx.translate(0, 2);
+  ctx.rotate(-0.6);
+  ctx.fillStyle = primary;
+  ctx.fillRect(-6, -18, 12, 18);
+  ctx.strokeRect(-6, -18, 12, 18);
+  ctx.fillStyle = glow;
+  ctx.fillRect(-4, -18, 8, 3);
+  ctx.restore();
+}
+
+function drawDrillTank(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = '#334155';
+  ctx.beginPath();
+  ctx.roundRect(-18, -8, 26, 19, 3);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.fillRect(-15, -6, 18, 8);
+  ctx.strokeRect(-15, -6, 18, 8);
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.beginPath();
+  ctx.moveTo(8, -8);
+  ctx.lineTo(24, 1);
+  ctx.lineTo(8, 10);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.strokeStyle = glow;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(12, -5);
+  ctx.lineTo(12, 7);
+  ctx.moveTo(17, -2);
+  ctx.lineTo(17, 4);
+  ctx.stroke();
+}
+
+function drawArmoredLocomotive(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(-19, 4, 38, 8);
+  ctx.strokeRect(-19, 4, 38, 8);
+
+  ctx.fillStyle = primary;
+  ctx.fillRect(-16, -9, 28, 13);
+  ctx.strokeRect(-16, -9, 28, 13);
+  ctx.fillStyle = '#64748b';
+  ctx.beginPath();
+  ctx.moveTo(12, -5);
+  ctx.lineTo(20, 6);
+  ctx.lineTo(12, 6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(-8, -15, 24, 4);
+  ctx.strokeRect(-8, -15, 24, 4);
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(-10, -13, 3, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawHeavySiegeCannon(ctx: CanvasRenderingContext2D, primary: string, glow: string, isAtom: boolean) {
+  drawDwarfMortar(ctx, primary, glow);
+  if (isAtom) {
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.arc(0, -14, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawWalkingBastion(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.5;
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(-13, 2, 9, 12);
+  ctx.strokeRect(-13, 2, 9, 12);
+  ctx.fillRect(4, 2, 9, 12);
+  ctx.strokeRect(4, 2, 9, 12);
+
+  ctx.fillStyle = '#475569';
+  ctx.fillRect(-16, -18, 32, 21);
+  ctx.strokeRect(-16, -18, 32, 21);
+
+  ctx.fillStyle = primary;
+  [-16, -6, 4, 12].forEach((bx) => {
+    ctx.fillRect(bx, -23, 5, 5);
+    ctx.strokeRect(bx, -23, 5, 5);
+  });
+
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(0, -8, 4.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(14, -13, 10, 3.5);
+  ctx.strokeRect(14, -13, 10, 3.5);
+}
+
+/* ============================================================================
+ * THE NECROPOLIS MINIATURES (Eras 1-5)
+ * ========================================================================== */
+
+function drawSkeletonWarrior(ctx: CanvasRenderingContext2D, primary: string, glow: string, isMinion: boolean) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.3;
+  ctx.fillStyle = '#1e293b';
+  ctx.beginPath();
+  ctx.moveTo(-8, -8);
+  ctx.lineTo(-13, 12);
+  ctx.lineTo(-3, 9);
+  ctx.lineTo(4, 13);
+  ctx.lineTo(11, 10);
+  ctx.lineTo(7, -8);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(-5, -7, 10, 14);
+  ctx.strokeRect(-5, -7, 10, 14);
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 1.2;
+  for (let ry = -4; ry <= 3; ry += 3.5) {
+    ctx.beginPath();
+    ctx.moveTo(-4, ry);
+    ctx.lineTo(4, ry);
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.strokeStyle = '#090b0f';
+  ctx.beginPath();
+  ctx.arc(0, -14, 5.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(-2, -14, 1.4, 0, Math.PI * 2);
+  ctx.arc(2, -14, 1.4, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (!isMinion) {
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(9, 10);
+    ctx.lineTo(13, -18);
+    ctx.stroke();
+    ctx.fillStyle = primary;
+    ctx.beginPath();
+    ctx.moveTo(13, -18);
+    ctx.quadraticCurveTo(22, -14, 17, -6);
+    ctx.lineTo(12, -14);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(8, 5);
+    ctx.lineTo(14, -12);
+    ctx.stroke();
+  }
+}
+
+function drawArmoredGhoul(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = '#475569';
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 10, 11, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.arc(-5, -10, 4.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.strokeStyle = glow;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(8, -2);
+  ctx.lineTo(18, -9);
+  ctx.moveTo(8, 3);
+  ctx.lineTo(18, 1);
+  ctx.stroke();
+}
+
+function drawWailingBanshee(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.2;
+  ctx.fillStyle = primary;
+  ctx.globalAlpha = 0.9;
+  ctx.beginPath();
+  ctx.moveTo(0, -18);
+  ctx.quadraticCurveTo(15, -5, 11, 13);
+  ctx.lineTo(3, 8);
+  ctx.lineTo(-4, 14);
+  ctx.lineTo(-12, 9);
+  ctx.quadraticCurveTo(-14, -6, 0, -18);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(-2, -11, 1.5, 0, Math.PI * 2);
+  ctx.arc(2, -11, 1.5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawDreadRider(
+  ctx: CanvasRenderingContext2D,
+  primary: string,
+  glow: string,
+  armored: boolean,
+  drakeMount = false
+) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = drakeMount ? '#7f1d1d' : armored ? '#334155' : '#cbd5e1';
+  ctx.beginPath();
+  ctx.ellipse(0, 4, 15, 7, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillRect(-12, 8, 3.5, 7);
+  ctx.fillRect(8, 8, 3.5, 7);
+  ctx.beginPath();
+  ctx.moveTo(11, 2);
+  ctx.lineTo(20, -6);
+  ctx.lineTo(18, 4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.fillRect(-5, -13, 10, 14);
+  ctx.strokeRect(-5, -13, 10, 14);
+  ctx.fillStyle = '#1e293b';
+  ctx.beginPath();
+  ctx.arc(0, -17, 4.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = glow;
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(-6, -3);
+  ctx.lineTo(21, -21);
+  ctx.stroke();
+}
+
+function drawFleshAbomination(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.5;
+  ctx.fillStyle = '#4c1d95';
+  ctx.beginPath();
+  ctx.ellipse(0, -2, 15, 13, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = glow;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(-8, -8);
+  ctx.lineTo(8, 6);
+  ctx.stroke();
+  ctx.fillStyle = primary;
+  ctx.fillRect(11, -15, 6, 18);
+  ctx.strokeRect(11, -15, 6, 18);
+}
+
+function drawPlagueHearse(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(-16, -10, 32, 16);
+  ctx.strokeRect(-16, -10, 32, 16);
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.moveTo(-14, -10);
+  ctx.lineTo(0, -19);
+  ctx.lineTo(14, -10);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(-10, 8, 5, 0, Math.PI * 2);
+  ctx.arc(10, 8, 5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawBoneDragon(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  drawDragonModel(ctx, '#cbd5e1', glow, 2, glow);
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.arc(0, -3, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawSoulCitadel(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  drawCrystalCitadel(ctx, '#334155', glow);
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.arc(0, -9, 4, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawLichSovereign(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  drawArcaneMage(ctx, '#1e293b', glow, true);
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.arc(0, -14, 3, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+/* ============================================================================
+ * DRACONIC ASCENDANCY MINIATURES (Eras 1-5)
+ * ========================================================================== */
+
+function drawDragonbornHalberd(ctx: CanvasRenderingContext2D, primary: string, glow: string, goldenGuard: boolean) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  ctx.fillStyle = goldenGuard ? '#d97706' : primary;
+  ctx.beginPath();
+  ctx.moveTo(-10, 12);
+  ctx.lineTo(-7, -10);
+  ctx.lineTo(7, -10);
+  ctx.lineTo(10, 12);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.arc(0, -14, 5.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#f2d28a';
+  ctx.beginPath();
+  ctx.moveTo(-4, -18);
+  ctx.lineTo(-10, -25);
+  ctx.lineTo(-1, -19);
+  ctx.moveTo(4, -18);
+  ctx.lineTo(10, -25);
+  ctx.lineTo(1, -19);
+  ctx.fill();
+
+  ctx.strokeStyle = '#78350f';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(11, 13);
+  ctx.lineTo(11, -21);
+  ctx.stroke();
+  ctx.fillStyle = '#e2e8f0';
+  ctx.beginPath();
+  ctx.moveTo(11, -24);
+  ctx.lineTo(19, -15);
+  ctx.lineTo(11, -11);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(-2, -14, 1.3, 0, Math.PI * 2);
+  ctx.arc(2, -14, 1.3, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawFlamePyromancer(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  drawArcaneMage(ctx, primary, '#f59e0b', false);
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(11, -20, 4.5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawDragonModel(
+  ctx: CanvasRenderingContext2D,
+  primary: string,
+  glow: string,
+  tier: 1 | 2 | 3 | 4,
+  breathOverride?: string
+) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.4;
+  const wingSpan = 16 + tier * 2.2;
+  const breath = breathOverride ?? '#fbbf24';
+
+  ctx.strokeStyle = primary;
+  ctx.lineWidth = 3.5;
+  ctx.beginPath();
+  ctx.moveTo(0, 6);
+  ctx.quadraticCurveTo(-16, 15, -20, 4);
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.moveTo(-2, -5);
+  ctx.lineTo(-wingSpan, -22);
+  ctx.lineTo(-wingSpan * 0.75, -6);
+  ctx.lineTo(-wingSpan * 0.5, 3);
+  ctx.closePath();
+  ctx.moveTo(2, -5);
+  ctx.lineTo(wingSpan, -22);
+  ctx.lineTo(wingSpan * 0.75, -6);
+  ctx.lineTo(wingSpan * 0.5, 3);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.ellipse(0, -2, 6.5 + tier * 0.6, 11, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.moveTo(-5, -12);
+  ctx.lineTo(0, -22);
+  ctx.lineTo(5, -12);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = breath;
+  ctx.beginPath();
+  ctx.arc(0, -17, 2.4 + tier * 0.35, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawPrimordialAvatar(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  drawDragonModel(ctx, primary, glow, 4, '#fef08a');
+  ctx.strokeStyle = '#fef08a';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.arc(0, -13, 12, 0, Math.PI * 2);
+  ctx.stroke();
+}

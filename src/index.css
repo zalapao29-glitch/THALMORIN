@@ -1,0 +1,85 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Cinzel', Georgia, serif;
+    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    background-color: #090b0f;
+    color: #e8e1d1;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dark Forged-Iron & Weathered Bronze Filigree Panels */
+.iron-panel {
+  background:
+    repeating-linear-gradient(
+      115deg,
+      rgba(255, 255, 255, 0.012) 0px,
+      rgba(255, 255, 255, 0.012) 2px,
+      transparent 2px,
+      transparent 6px
+    ),
+    linear-gradient(180deg, #1b2028 0%, #11151b 55%, #0c0f14 100%);
+  border: 1px solid #594726;
+  box-shadow:
+    inset 0 1px 0 rgba(235, 200, 128, 0.22),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.8),
+    0 10px 28px rgba(0, 0, 0, 0.68);
+}
+
+.filigree-inset {
+  background: linear-gradient(180deg, #141820 0%, #0d1016 100%);
+  border: 1px solid #6b532b;
+  box-shadow:
+    inset 0 1px 0 rgba(226, 190, 115, 0.14),
+    inset 0 0 12px rgba(0, 0, 0, 0.65);
+}
+
+.gold-frame {
+  border: 1px solid rgba(197, 155, 73, 0.58);
+  box-shadow:
+    inset 0 1px 0 rgba(242, 210, 138, 0.22),
+    0 4px 18px rgba(0, 0, 0, 0.65);
+}
+
+/* Circular Ornate End Turn Medallion */
+.end-turn-medallion {
+  background:
+    radial-gradient(circle at 32% 28%, #544222 0%, #262018 45%, #12151c 100%);
+  border: 2px solid #c59b49;
+  box-shadow:
+    inset 0 0 0 3px #181c24,
+    inset 0 0 0 4px rgba(197, 155, 73, 0.45),
+    inset 0 2px 8px rgba(242, 210, 138, 0.28),
+    0 8px 24px rgba(0, 0, 0, 0.78);
+}
+
+.end-turn-medallion:not(:disabled):hover {
+  border-color: #f2d28a;
+  box-shadow:
+    inset 0 0 0 3px #181c24,
+    inset 0 0 0 4px rgba(242, 210, 138, 0.75),
+    inset 0 2px 12px rgba(242, 210, 138, 0.42),
+    0 0 26px rgba(197, 155, 73, 0.45);
+}

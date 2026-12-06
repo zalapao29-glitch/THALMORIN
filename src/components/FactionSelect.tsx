@@ -1,0 +1,167 @@
+import { Shield, Swords, Sparkles, Compass } from 'lucide-react';
+import { ERA_ROMAN, FACTION_LIST } from '../game/factions';
+import { Era, FactionId } from '../game/types';
+import { soundEngine } from '../game/audio';
+
+interface FactionSelectProps {
+  selectedFaction: FactionId;
+  onSelectFaction: (id: FactionId) => void;
+  onStartCampaign: () => void;
+  mapSeed: string;
+  onRegenerateSeed: () => void;
+}
+
+export function FactionSelect({
+  selectedFaction,
+  onSelectFaction,
+  onStartCampaign,
+  mapSeed,
+  onRegenerateSeed,
+}: FactionSelectProps) {
+  const eras: Era[] = [1, 2, 3, 4, 5];
+
+  return (
+    <div className="h-screen w-screen overflow-hidden bg-[#0a0d12] flex flex-col justify-between px-6 py-5 select-none">
+      {/* Atmospheric subtle radial lighting */}
+      <div
+        className="pointer-events-none fixed inset-0 opacity-45"
+        style={{
+          background:
+            'radial-gradient(circle at 50% 15%, rgba(197, 155, 73, 0.14), transparent 55%), radial-gradient(circle at 50% 100%, rgba(30, 41, 59, 0.35), transparent 60%)',
+        }}
+      />
+
+      {/* Header */}
+      <header className="relative z-10 flex items-end justify-between border-b border-[#594726]/70 pb-3.5 max-w-[1360px] w-full mx-auto">
+        <div>
+          <h1 className="font-display text-3xl md:text-4xl font-extrabold tracking-[0.16em] text-[#f0d699] drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]">
+            VALDRIS
+          </h1>
+          <p className="text-xs md:text-sm text-[#a89f8c] mt-0.5 tracking-wide">
+            Turn-Based Dark Fantasy Hex Strategy · 16×12 Procedural Realm · 5 Eras of War
+          </p>
+        </div>
+
+        <div className="hidden sm:flex items-center gap-6 text-xs text-[#a89f8c]">
+          <span className="flex items-center gap-1.5">
+            <Swords className="w-3.5 h-3.5 text-[#c59b49]" />
+            <span>1 Player vs 2 Rival AI Factions</span>
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-[#c59b49]" />
+            <span>Conquer All Capitals &amp; Armies</span>
+          </span>
+        </div>
+      </header>
+
+      {/* 6 Factions Grid */}
+      <main className="relative z-10 flex-1 min-h-0 max-w-[1360px] w-full mx-auto py-4 flex flex-col justify-center">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 h-full max-h-[660px]">
+          {FACTION_LIST.map((faction) => {
+            const isSelected = selectedFaction === faction.id;
+            return (
+              <button
+                key={faction.id}
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  onSelectFaction(faction.id);
+                }}
+                className={`text-left rounded-xs p-4 transition-all duration-150 flex flex-col justify-between cursor-pointer focus-visible:outline-2 focus-visible:outline-[#e2be73] ${
+                  isSelected
+                    ? 'iron-panel border-2 border-[#c59b49] shadow-[0_0_24px_rgba(197,155,73,0.22)]'
+                    : 'bg-[#12161e]/95 border border-[#3a3326] hover:border-[#785e30] hover:bg-[#171d27]'
+                }`}
+              >
+                <div>
+                  {/* Faction Banner Title */}
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#3a3326]/80">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className="w-3.5 h-3.5 rounded-xs shrink-0 border border-black/50"
+                        style={{
+                          backgroundColor: faction.color,
+                          boxShadow: `0 0 10px ${faction.colorSoft}`,
+                        }}
+                      />
+                      <h2 className="font-display text-base font-bold tracking-wide text-[#f2ebd9] truncate">
+                        {faction.name}
+                      </h2>
+                    </div>
+                    <span className="text-[11px] font-medium text-[#b0a48e] shrink-0">
+                      {faction.subtitle}
+                    </span>
+                  </div>
+
+                  {/* Passive Trait */}
+                  <div className="mt-2.5 flex items-start gap-2">
+                    <Shield
+                      className="w-3.5 h-3.5 mt-0.5 shrink-0"
+                      style={{ color: faction.colorGlow }}
+                    />
+                    <p className="text-xs leading-relaxed text-[#d1d5db]">
+                      <span className="font-semibold text-[#ede5d2]">{faction.traitTitle}:</span>{' '}
+                      {faction.traitDescription}
+                    </p>
+                  </div>
+                </div>
+
+                {/* 5-Era Evolution Roster */}
+                <div className="mt-3 pt-2.5 border-t border-[#312b21] space-y-1">
+                  {eras.map((era) => {
+                    const pair = faction.units[era];
+                    return (
+                      <div
+                        key={era}
+                        className="flex items-center justify-between gap-2 text-[11px] leading-tight"
+                      >
+                        <span className="font-display font-bold text-[#c59b49] w-6 shrink-0">
+                          {ERA_ROMAN[era]}
+                        </span>
+                        <span className="text-[#cbd5e1] truncate flex-1">
+                          {pair[0].name} <span className="text-[#64748b]">/</span> {pair[1].name}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </main>
+
+      {/* Footer Launch Bar */}
+      <footer className="relative z-10 max-w-[1360px] w-full mx-auto pt-3 border-t border-[#594726]/70 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-3 text-xs text-[#b0a48e]">
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.playUiClick();
+              onRegenerateSeed();
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xs border border-[#594726] bg-[#141922] text-[#e8e1d1] hover:border-[#c59b49] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Compass className="w-3.5 h-3.5 text-[#e2be73]" />
+            <span>Random Seed</span>
+          </button>
+          <span className="font-mono-num text-[#d6cbb3] hidden sm:inline">
+            Map Seed {mapSeed}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            soundEngine.playEraHorn();
+            onStartCampaign();
+          }}
+          className="px-7 py-2.5 rounded-xs font-display font-bold text-sm tracking-[0.1em] uppercase bg-gradient-to-b from-[#d9b25f] to-[#9b7123] text-[#0c0f14] border border-[#f5d78e] shadow-[0_4px_18px_rgba(197,155,73,0.35)] hover:brightness-110 active:scale-[0.99] transition-all cursor-pointer whitespace-nowrap shrink-0"
+        >
+          Start Campaign
+        </button>
+      </footer>
+    </div>
+  );
+}
