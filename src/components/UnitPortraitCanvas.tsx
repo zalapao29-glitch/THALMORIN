@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { onSpriteAssetsReady } from '../game/spriteLoader';
 import { Era, FactionId, UnitInstance, UnitSlot } from '../game/types';
 import { drawUnitToken } from '../game/unitRenderer';
 
@@ -24,6 +25,13 @@ export function UnitPortraitCanvas({
   size = 56,
 }: UnitPortraitCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [spriteTick, setSpriteTick] = useState(0);
+
+  useEffect(() => {
+    return onSpriteAssetsReady(() => {
+      setSpriteTick((t) => t + 1);
+    });
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -56,8 +64,8 @@ export function UnitPortraitCanvas({
       isMinion,
     };
 
-    drawUnitToken(ctx, size / 2, size / 2 + 8, mockUnit, era, false, 0, size / 76);
-  }, [factionId, era, slot, hp, maxHp, veterancy, isMinion, size]);
+    drawUnitToken(ctx, size / 2, size * 0.72, mockUnit, era, false, 0, size / 84, true);
+  }, [factionId, era, slot, hp, maxHp, veterancy, isMinion, size, spriteTick]);
 
   return (
     <canvas

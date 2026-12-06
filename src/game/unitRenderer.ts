@@ -1,9 +1,10 @@
 import { ERA_ROMAN, FACTIONS, getEffectiveBlueprint } from './factions';
-import { getUnitSprite } from './spriteLoader';
+import { HEX_WIDTH } from './hexMath';
+import { getSpriteDimensions, getUnitSprite } from './spriteLoader';
 import { Era, FactionId, UnitBlueprint, UnitInstance } from './types';
 
 /**
- * Renders a large 2.5D tabletop wargame miniature (or external PNG sprite from /sprites/)
+ * Renders a large 2.5D tabletop wargame miniature (or PNG sprite from src/assets/sprites/)
  * centered at ground anchor (x, y), overlapping the top edge of its hex tile for 2.5D height.
  */
 export function drawUnitToken(
@@ -14,8 +15,8 @@ export function drawUnitToken(
   era: Era,
   isSelected: boolean,
   timeMs: number,
-  scale = 1.14,
-  inCity = false
+  scale = 1.0,
+  isPortrait = false
 ) {
   const faction = FACTIONS[unit.factionId];
   const bp = getEffectiveBlueprint(unit.factionId, era, unit.slot === 'primary' ? 0 : 1);
@@ -26,15 +27,15 @@ export function drawUnitToken(
 
   const bob = bp.flying ? Math.sin(timeMs * 0.0042 + unit.col * 1.3 + unit.row) * 2.5 : 0;
 
-  // 1. Grounded Dark Contact Shadow directly beneath the miniature
+  // 1. Subtle Grounded Drop Shadow directly beneath the unit
   ctx.save();
-  const contactGrad = ctx.createRadialGradient(0, 14, 2, 0, 14, 23);
-  contactGrad.addColorStop(0, 'rgba(0, 0, 0, 0.78)');
-  contactGrad.addColorStop(0.6, 'rgba(0, 0, 0, 0.42)');
+  const contactGrad = ctx.createRadialGradient(0, 13, 2, 0, 13, 21);
+  contactGrad.addColorStop(0, 'rgba(0, 0, 0, 0.62)');
+  contactGrad.addColorStop(0.6, 'rgba(0, 0, 0, 0.3)');
   contactGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = contactGrad;
   ctx.beginPath();
-  ctx.ellipse(1.5, 14.5, 22, 9.5, 0, 0, Math.PI * 2);
+  ctx.ellipse(1, 13.5, 20, 8.5, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
@@ -72,18 +73,27 @@ export function drawUnitToken(
   ctx.arc(0, -7, 29, 0, Math.PI * 2);
   ctx.fill();
 
-  // 4. External High-Res Sprite OR Multi-Layered Illustrated Miniature
+  // 4. Individual PNG Sprite OR Multi-Layered Illustrated Miniature
   const externalSprite = unit.isMinion
     ? null
     : getUnitSprite(unit.factionId, era, unit.slot, bp.isRanged);
 
+  let spriteDrawH = 0;
   if (externalSprite) {
-    const spriteH = 54;
-    const aspect = externalSprite.naturalWidth / Math.max(1, externalSprite.naturalHeight);
-    const spriteW = spriteH * aspect;
+    const { width: natW, height: natH } = getSpriteDimensions(externalSprite);
+    const maxW = HEX_WIDTH * 0.75; // ~75% of hex width
+    const maxH = 64;
+    const aspect = natW / Math.max(1, natH);
+    let drawW = maxW;
+    let drawH = drawW / Math.max(0.1, aspect);
+    if (drawH > maxH) {
+      drawH = maxH;
+      drawW = drawH * aspect;
+    }
+    spriteDrawH = drawH;
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(externalSprite, -spriteW / 2, 13 - spriteH, spriteW, spriteH);
+    ctx.drawImage(externalSprite, -drawW / 2, 12 - drawH, drawW, drawH);
   } else {
     drawMiniatureArtwork(
       ctx,
@@ -98,85 +108,77 @@ export function drawUnitToken(
   }
   ctx.restore();
 
-  // 5. Ready-to-Act Gold Diamond
-  if (unit.movesLeft > 0 || !unit.hasAttacked) {
-    ctx.save();
-    ctx.fillStyle = '#f2d28a';
-    ctx.strokeStyle = '#090b0f';
-    ctx.lineWidth = 1.1;
-    ctx.beginPath();
-    ctx.moveTo(19, -29);
-    ctx.lineTo(23.5, -24.5);
-    ctx.lineTo(19, -20);
-    ctx.lineTo(14.5, -24.5);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
-  }
+  if (!isPortrait) {
+    const uiTopY = spriteDrawH > 0 ? Math.min(-35, 12 - spriteDrawH - 7) : -35;
 
-  // 6. Veterancy Chevrons
-  if (unit.veterancy > 0) {
-    ctx.save();
-    ctx.fillStyle = '#f5c451';
-    ctx.strokeStyle = '#090b0f';
-    ctx.lineWidth = 0.9;
-    for (let v = 0; v < Math.min(3, unit.veterancy); v++) {
-      const vx = -18 + v * 5.2;
-      const vy = -27;
+    // 5. Ready-to-Act Gold Diamond
+    if (unit.movesLeft > 0 || !unit.hasAttacked) {
+      ctx.save();
+      ctx.fillStyle = '#f2d28a';
+      ctx.strokeStyle = '#090b0f';
+      ctx.lineWidth = 1.1;
+      const dy = uiTopY + 5.5;
       ctx.beginPath();
-      ctx.moveTo(vx, vy - 2.8);
-      ctx.lineTo(vx + 2.2, vy + 1.8);
-      ctx.lineTo(vx, vy + 0.4);
-      ctx.lineTo(vx - 2.2, vy + 1.8);
+      ctx.moveTo(19, dy - 4.5);
+      ctx.lineTo(23.5, dy);
+      ctx.lineTo(19, dy + 4.5);
+      ctx.lineTo(14.5, dy);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
+      ctx.restore();
     }
-    ctx.restore();
-  }
 
-  // 7. Crisp Segmented Unit HP Bar
-  const barW = 32;
-  const barH = 4.6;
-  const bx = -barW / 2;
-  const by = -35;
-  const hpRatio = Math.max(0, Math.min(1, unit.hp / unit.maxHp));
+    // 6. Veterancy Chevrons
+    if (unit.veterancy > 0) {
+      ctx.save();
+      ctx.fillStyle = '#f5c451';
+      ctx.strokeStyle = '#090b0f';
+      ctx.lineWidth = 0.9;
+      for (let v = 0; v < Math.min(3, unit.veterancy); v++) {
+        const vx = -18 + v * 5.2;
+        const vy = uiTopY + 7;
+        ctx.beginPath();
+        ctx.moveTo(vx, vy - 2.8);
+        ctx.lineTo(vx + 2.2, vy + 1.8);
+        ctx.lineTo(vx, vy + 0.4);
+        ctx.lineTo(vx - 2.2, vy + 1.8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
 
-  ctx.fillStyle = '#07090d';
-  ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
-  ctx.fillStyle = '#1b212b';
-  ctx.fillRect(bx, by, barW, barH);
-  ctx.fillStyle = faction.color;
-  ctx.fillRect(bx, by, barW * hpRatio, barH);
-  ctx.fillStyle = 'rgba(255,255,255,0.22)';
-  ctx.fillRect(bx, by, barW * hpRatio, 1.4);
+    // 7. Crisp Segmented Unit HP Bar
+    const barW = 32;
+    const barH = 4.6;
+    const bx = -barW / 2;
+    const by = uiTopY;
+    const hpRatio = Math.max(0, Math.min(1, unit.hp / unit.maxHp));
 
-  // 8. Era Roman Crest on Baseplate Left
-  ctx.fillStyle = '#0f141c';
-  ctx.strokeStyle = '#8b7039';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.arc(-16.5, 10, 5.6, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = '#f0dec0';
-  ctx.font = 'bold 6.5px "Cinzel", serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(unit.isMinion ? 'M' : ERA_ROMAN[era], -16.5, 10.5);
+    ctx.fillStyle = '#07090d';
+    ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+    ctx.fillStyle = '#1b212b';
+    ctx.fillRect(bx, by, barW, barH);
+    ctx.fillStyle = faction.color;
+    ctx.fillRect(bx, by, barW * hpRatio, barH);
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    ctx.fillRect(bx, by, barW * hpRatio, 1.4);
 
-  if (inCity) {
-    ctx.fillStyle = '#0d1117';
-    ctx.strokeStyle = faction.color;
+    // 8. Era Roman Crest on Baseplate Left
+    ctx.fillStyle = '#0f141c';
+    ctx.strokeStyle = '#8b7039';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(-14, 15, 28, 8, 2);
+    ctx.arc(-16.5, 10, 5.6, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = '#e5e0d5';
-    ctx.font = 'bold 5.2px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('GARRISON', 0, 19.3);
+    ctx.fillStyle = '#f0dec0';
+    ctx.font = 'bold 6.5px "Cinzel", serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(unit.isMinion ? 'M' : ERA_ROMAN[era], -16.5, 10.5);
   }
 
   ctx.restore();

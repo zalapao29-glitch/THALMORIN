@@ -12,9 +12,13 @@
   #root {
     width: 100%;
     height: 100%;
+    height: 100dvh;
     margin: 0;
     padding: 0;
     overflow: hidden;
+    overscroll-behavior: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
     font-family: var(--font-sans);
     background-color: #090b0f;
     color: #e8e1d1;

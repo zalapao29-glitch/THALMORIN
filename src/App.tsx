@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
 import { BottomPanel } from './components/BottomPanel';
 import { FactionSelect } from './components/FactionSelect';
 import { TopHud } from './components/TopHud';
@@ -53,6 +54,7 @@ export default function App() {
   const [selectedHex, setSelectedHex] = useState<HexCoord | null>(null);
   const [isAiTurn, setIsAiTurn] = useState<boolean>(false);
   const [activeAiName, setActiveAiName] = useState<string | null>(null);
+  const [mobileLegendOpen, setMobileLegendOpen] = useState<boolean>(false);
   const [, setUiTick] = useState<number>(0);
   const bumpUi = useCallback(() => setUiTick((t) => t + 1), []);
 
@@ -77,21 +79,37 @@ export default function App() {
     shakeY: 0,
   });
 
-  const dragRef = useRef<{
-    active: boolean;
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const gestureRef = useRef<{
+    mode: 'none' | 'pan' | 'pinch';
     startX: number;
     startY: number;
     origPanX: number;
     origPanY: number;
-    movedDist: number;
+    maxMoveDist: number;
+    didPinch: boolean;
+    pinchStartDist: number;
+    pinchStartZoom: number;
+    pinchStartMidX: number;
+    pinchStartMidY: number;
+    pinchOrigPanX: number;
+    pinchOrigPanY: number;
   }>({
-    active: false,
+    mode: 'none',
     startX: 0,
     startY: 0,
     origPanX: 0,
     origPanY: 0,
-    movedDist: 0,
+    maxMoveDist: 0,
+    didPinch: false,
+    pinchStartDist: 1,
+    pinchStartZoom: 1,
+    pinchStartMidX: 0,
+    pinchStartMidY: 0,
+    pinchOrigPanX: 0,
+    pinchOrigPanY: 0,
   });
+  const lastCanvasSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
 
   const aiTimersRef = useRef<number[]>([]);
 
@@ -130,13 +148,14 @@ export default function App() {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
+    lastCanvasSizeRef.current = { width: rect.width, height: rect.height };
     const last = hexToPixel(GRID_COLS - 1, GRID_ROWS - 1);
     const mapW = last.x + 130;
     const mapH = last.y + 150;
 
     const fitZoom = Math.min(
       1.18,
-      Math.max(0.6, Math.min(rect.width / mapW, rect.height / mapH) * 0.94)
+      Math.max(0.34, Math.min(rect.width / mapW, rect.height / mapH) * 0.94)
     );
 
     cameraRef.current.zoom = fitZoom;
@@ -403,14 +422,24 @@ export default function App() {
 
     rafId = requestAnimationFrame(frame);
 
-    const handleResize = () => centerCameraToMap();
+    const handleResize = () => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const prev = lastCanvasSizeRef.current;
+      if (Math.abs(rect.width - prev.width) > 30 || Math.abs(rect.height - prev.height) > 100) {
+        centerCameraToMap();
+      } else {
+        clampCamera();
+      }
+    };
     window.addEventListener('resize', handleResize);
 
     return () => {
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', handleResize);
     };
-  }, [phase, centerCameraToMap]);
+  }, [phase, centerCameraToMap, clampCamera]);
 
   // Convert client screen coordinates to world hex coordinate
   const screenToHex = useCallback((clientX: number, clientY: number): HexCoord | null => {
@@ -541,41 +570,133 @@ export default function App() {
     [isAiTurn, phase, startMoveAnim, spawnCombatFx, spawnFloatingText, bumpUi]
   );
 
-  // Pointer & Wheel Handlers
+  // Multi-touch Pointer & Wheel Handlers
+  const beginPinchFromActivePointers = (canvas: HTMLCanvasElement) => {
+    const pointers = Array.from(activePointersRef.current.values());
+    if (pointers.length < 2) return;
+    const [p1, p2] = pointers;
+    const rect = canvas.getBoundingClientRect();
+    const g = gestureRef.current;
+    g.mode = 'pinch';
+    g.didPinch = true;
+    hoveredHexRef.current = null;
+    g.pinchStartDist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+    g.pinchStartZoom = cameraRef.current.zoom;
+    g.pinchStartMidX = (p1.x + p2.x) / 2 - (rect.left + rect.width / 2);
+    g.pinchStartMidY = (p1.y + p2.y) / 2 - (rect.top + rect.height / 2);
+    g.pinchOrigPanX = cameraRef.current.panX;
+    g.pinchOrigPanY = cameraRef.current.panY;
+  };
+
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.button !== 0) return;
-    dragRef.current = {
-      active: true,
-      startX: e.clientX,
-      startY: e.clientY,
-      origPanX: cameraRef.current.panX,
-      origPanY: cameraRef.current.panY,
-      movedDist: 0,
-    };
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore capture errors on synthetic pointers
+    }
+
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointersRef.current.size === 1) {
+      gestureRef.current = {
+        ...gestureRef.current,
+        mode: 'pan',
+        startX: e.clientX,
+        startY: e.clientY,
+        origPanX: cameraRef.current.panX,
+        origPanY: cameraRef.current.panY,
+        maxMoveDist: 0,
+        didPinch: false,
+      };
+    } else if (activePointersRef.current.size >= 2) {
+      beginPinchFromActivePointers(e.currentTarget);
+    }
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (dragRef.current.active) {
-      const dx = e.clientX - dragRef.current.startX;
-      const dy = e.clientY - dragRef.current.startY;
-      dragRef.current.movedDist = Math.hypot(dx, dy);
-      if (dragRef.current.movedDist >= 5) {
-        cameraRef.current.panX = dragRef.current.origPanX + dx;
-        cameraRef.current.panY = dragRef.current.origPanY + dy;
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    const g = gestureRef.current;
+    if (activePointersRef.current.size >= 2 && g.mode === 'pinch') {
+      const pointers = Array.from(activePointersRef.current.values());
+      const [p1, p2] = pointers;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const currDist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+      const currMidX = (p1.x + p2.x) / 2 - (rect.left + rect.width / 2);
+      const currMidY = (p1.y + p2.y) / 2 - (rect.top + rect.height / 2);
+
+      const newZoom = Math.min(2.4, Math.max(0.3, g.pinchStartZoom * (currDist / g.pinchStartDist)));
+      const worldMidX = (g.pinchStartMidX - g.pinchOrigPanX) / g.pinchStartZoom;
+      const worldMidY = (g.pinchStartMidY - g.pinchOrigPanY) / g.pinchStartZoom;
+
+      cameraRef.current.panX = currMidX - worldMidX * newZoom;
+      cameraRef.current.panY = currMidY - worldMidY * newZoom;
+      cameraRef.current.zoom = newZoom;
+      clampCamera();
+      return;
+    }
+
+    if (activePointersRef.current.size === 1 && g.mode === 'pan') {
+      const dx = e.clientX - g.startX;
+      const dy = e.clientY - g.startY;
+      const dist = Math.hypot(dx, dy);
+      g.maxMoveDist = Math.max(g.maxMoveDist, dist);
+      if (g.maxMoveDist >= 6) {
+        cameraRef.current.panX = g.origPanX + dx;
+        cameraRef.current.panY = g.origPanY + dy;
         clampCamera();
       }
     }
-    hoveredHexRef.current = screenToHex(e.clientX, e.clientY);
+
+    if (e.pointerType === 'mouse' && g.mode !== 'pinch') {
+      hoveredHexRef.current = screenToHex(e.clientX, e.clientY);
+    }
+  };
+
+  const finishPointer = (e: React.PointerEvent<HTMLCanvasElement>, allowTap: boolean) => {
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore release errors
+    }
+
+    activePointersRef.current.delete(e.pointerId);
+    const g = gestureRef.current;
+
+    if (activePointersRef.current.size === 0) {
+      if (allowTap && g.mode === 'pan' && !g.didPinch && g.maxMoveDist < 10) {
+        const hex = screenToHex(e.clientX, e.clientY);
+        handleHexClick(hex);
+      }
+      g.mode = 'none';
+      g.maxMoveDist = 0;
+      g.didPinch = false;
+    } else if (activePointersRef.current.size === 1) {
+      const remaining = activePointersRef.current.values().next().value;
+      if (remaining) {
+        g.mode = 'pan';
+        g.startX = remaining.x;
+        g.startY = remaining.y;
+        g.origPanX = cameraRef.current.panX;
+        g.origPanY = cameraRef.current.panY;
+        g.maxMoveDist = 10;
+      }
+    } else if (activePointersRef.current.size >= 2) {
+      beginPinchFromActivePointers(e.currentTarget);
+    }
   };
 
   const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!dragRef.current.active) return;
-    const moved = dragRef.current.movedDist;
-    dragRef.current.active = false;
-    if (moved < 6) {
-      const hex = screenToHex(e.clientX, e.clientY);
-      handleHexClick(hex);
-    }
+    finishPointer(e, true);
+  };
+
+  const onPointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    finishPointer(e, false);
   };
 
   const onWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
@@ -588,7 +709,7 @@ export default function App() {
     const cam = cameraRef.current;
     const oldZoom = cam.zoom;
     const factor = e.deltaY < 0 ? 1.1 : 0.91;
-    const newZoom = Math.min(2.1, Math.max(0.55, oldZoom * factor));
+    const newZoom = Math.min(2.4, Math.max(0.3, oldZoom * factor));
 
     cam.panX = sx - ((sx - cam.panX) * newZoom) / oldZoom;
     cam.panY = sy - ((sy - cam.panY) * newZoom) / oldZoom;
@@ -851,7 +972,7 @@ export default function App() {
     : null;
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#080a0e]">
+    <div className="h-dvh w-screen overflow-hidden flex flex-col bg-[#080a0e]">
       <TopHud
         turn={world.turn}
         seedCode={world.seedCode}
@@ -881,40 +1002,63 @@ export default function App() {
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
-          onPointerLeave={() => {
-            dragRef.current.active = false;
-            hoveredHexRef.current = null;
+          onPointerCancel={onPointerCancel}
+          onPointerLeave={(e) => {
+            if (e.pointerType === 'mouse') {
+              hoveredHexRef.current = null;
+            }
           }}
           onWheel={onWheel}
-          className="block w-full h-full cursor-grab active:cursor-grabbing touch-none"
+          className="block w-full h-full cursor-grab active:cursor-grabbing touch-none select-none"
         />
 
-        {/* Forged-Iron Faction Legend in top-left corner of map */}
-        <div className="pointer-events-none absolute top-3 left-3 flex flex-col gap-1.5 iron-panel rounded-xs px-3 py-2 text-[11px]">
-          {[world.playerFaction, ...world.aiFactions].map((fid) => {
-            const fs = world.factions[fid];
-            const fDef = FACTIONS[fid];
-            const cityCount = world.cities.filter((c) => c.owner === fid).length;
-            const unitCount = world.units.filter((u) => u.factionId === fid && u.hp > 0).length;
-            return (
-              <div
-                key={fid}
-                className={`flex items-center gap-2 ${fs.isEliminated ? 'opacity-40 line-through' : ''}`}
-              >
-                <span
-                  className="w-2.5 h-2.5 rounded-xs shrink-0 border border-black/60"
-                  style={{ backgroundColor: fDef.color }}
-                />
-                <span className="font-display font-bold text-[#efe8d8]">
-                  {fDef.name}
-                  {fs.isPlayer ? ' (You)' : ''}
-                </span>
-                <span className="text-[#a89f8c] font-mono-num ml-auto pl-2">
-                  Era {ERA_ROMAN[fs.era]} · {cityCount}C · {unitCount}U
-                </span>
-              </div>
-            );
-          })}
+        {/* Forged-Iron Faction Legend in top-left corner of map (collapsible on mobile) */}
+        <div className="absolute top-2 left-2 sm:top-3 sm:left-3 iron-panel rounded-xs px-2.5 py-1.5 sm:px-3 sm:py-2 text-[10px] sm:text-[11px] max-w-[calc(100%-16px)] sm:pointer-events-none">
+          <button
+            type="button"
+            onClick={() => setMobileLegendOpen((prev) => !prev)}
+            className="sm:hidden flex items-center gap-1.5 font-display font-bold text-[#e2be73] tracking-wider uppercase cursor-pointer"
+          >
+            <span>Realms</span>
+            {mobileLegendOpen ? (
+              <ChevronUp className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5" />
+            )}
+          </button>
+
+          <div
+            className={`${
+              mobileLegendOpen ? 'flex mt-1.5' : 'hidden'
+            } sm:flex flex-col gap-1 sm:gap-1.5`}
+          >
+            {[world.playerFaction, ...world.aiFactions].map((fid) => {
+              const fs = world.factions[fid];
+              const fDef = FACTIONS[fid];
+              const cityCount = world.cities.filter((c) => c.owner === fid).length;
+              const unitCount = world.units.filter((u) => u.factionId === fid && u.hp > 0).length;
+              return (
+                <div
+                  key={fid}
+                  className={`flex items-center gap-1.5 sm:gap-2 ${
+                    fs.isEliminated ? 'opacity-40 line-through' : ''
+                  }`}
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-xs shrink-0 border border-black/60"
+                    style={{ backgroundColor: fDef.color }}
+                  />
+                  <span className="font-display font-bold text-[#efe8d8] truncate max-w-[110px] sm:max-w-none">
+                    {fDef.name}
+                    {fs.isPlayer ? ' (You)' : ''}
+                  </span>
+                  <span className="text-[#a89f8c] font-mono-num ml-auto pl-2 shrink-0">
+                    Era {ERA_ROMAN[fs.era]} · {cityCount}C · {unitCount}U
+                  </span>
+                </div>
+              );
+            })}
+          </div>
         </div>
       </main>
 

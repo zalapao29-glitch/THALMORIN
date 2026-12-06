@@ -20,7 +20,7 @@ export function VictoryModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="iron-panel gold-frame rounded-md max-w-md w-full p-6 text-center">
+      <div className="iron-panel gold-frame rounded-md max-w-md w-full max-h-[90dvh] overflow-y-auto p-5 sm:p-6 text-center">
         <div className="mx-auto w-12 h-12 rounded-md bg-[#1a212d] border border-[#c59b49]/50 flex items-center justify-center mb-4">
           {isVictory ? (
             <Trophy className="w-6 h-6 text-[#e2be73]" />

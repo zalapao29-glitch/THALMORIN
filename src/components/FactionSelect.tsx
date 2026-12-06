@@ -21,7 +21,7 @@ export function FactionSelect({
   const eras: Era[] = [1, 2, 3, 4, 5];
 
   return (
-    <div className="h-screen w-screen overflow-hidden bg-[#0a0d12] flex flex-col justify-between px-6 py-5 select-none">
+    <div className="h-dvh w-screen overflow-hidden bg-[#0a0d12] flex flex-col justify-between px-3.5 py-3 sm:px-6 sm:py-5 select-none">
       {/* Atmospheric subtle radial lighting */}
       <div
         className="pointer-events-none fixed inset-0 opacity-45"
@@ -56,8 +56,8 @@ export function FactionSelect({
       </header>
 
       {/* 6 Factions Grid */}
-      <main className="relative z-10 flex-1 min-h-0 max-w-[1360px] w-full mx-auto py-4 flex flex-col justify-center">
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 h-full max-h-[660px]">
+      <main className="relative z-10 flex-1 min-h-0 max-w-[1360px] w-full mx-auto py-3 sm:py-4 flex flex-col lg:justify-center overflow-y-auto lg:overflow-hidden">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-3.5 lg:h-full lg:max-h-[660px]">
           {FACTION_LIST.map((faction) => {
             const isSelected = selectedFaction === faction.id;
             return (
@@ -133,20 +133,20 @@ export function FactionSelect({
       </main>
 
       {/* Footer Launch Bar */}
-      <footer className="relative z-10 max-w-[1360px] w-full mx-auto pt-3 border-t border-[#594726]/70 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3 text-xs text-[#b0a48e]">
+      <footer className="relative z-10 max-w-[1360px] w-full mx-auto pt-2.5 sm:pt-3 border-t border-[#594726]/70 flex items-center justify-between gap-3 sm:gap-4 shrink-0">
+        <div className="flex items-center gap-2.5 sm:gap-3 text-xs text-[#b0a48e] min-w-0">
           <button
             type="button"
             onClick={() => {
               soundEngine.playUiClick();
               onRegenerateSeed();
             }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xs border border-[#594726] bg-[#141922] text-[#e8e1d1] hover:border-[#c59b49] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3 sm:px-3.5 py-2 rounded-xs border border-[#594726] bg-[#141922] text-[#e8e1d1] hover:border-[#c59b49] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
           >
-            <Compass className="w-3.5 h-3.5 text-[#e2be73]" />
+            <Compass className="w-3.5 h-3.5 text-[#e2be73] shrink-0" />
             <span>Random Seed</span>
           </button>
-          <span className="font-mono-num text-[#d6cbb3] hidden sm:inline">
+          <span className="font-mono-num text-[#d6cbb3] hidden sm:inline truncate">
             Map Seed {mapSeed}
           </span>
         </div>
@@ -157,7 +157,7 @@ export function FactionSelect({
             soundEngine.playEraHorn();
             onStartCampaign();
           }}
-          className="px-7 py-2.5 rounded-xs font-display font-bold text-sm tracking-[0.1em] uppercase bg-gradient-to-b from-[#d9b25f] to-[#9b7123] text-[#0c0f14] border border-[#f5d78e] shadow-[0_4px_18px_rgba(197,155,73,0.35)] hover:brightness-110 active:scale-[0.99] transition-all cursor-pointer whitespace-nowrap shrink-0"
+          className="min-h-[42px] px-5 sm:px-7 py-2.5 rounded-xs font-display font-bold text-xs sm:text-sm tracking-[0.1em] uppercase bg-gradient-to-b from-[#d9b25f] to-[#9b7123] text-[#0c0f14] border border-[#f5d78e] shadow-[0_4px_18px_rgba(197,155,73,0.35)] hover:brightness-110 active:scale-[0.99] transition-all cursor-pointer whitespace-nowrap shrink-0"
         >
           Start Campaign
         </button>

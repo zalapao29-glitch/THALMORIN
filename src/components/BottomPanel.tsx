@@ -80,8 +80,8 @@ export function BottomPanel({
     const canFortify = isOwn && !isAiTurn && unit.movesLeft > 0 && !unit.hasAttacked;
 
     return (
-      <div className="flex items-center justify-between gap-5 w-full min-w-0">
-        <div className="flex items-center gap-3.5 min-w-0">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 md:gap-5 w-full min-w-0">
+        <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
           <div className="p-0.5 rounded-xs border border-[#785e30] bg-[#0b0e14] shrink-0">
             <UnitPortraitCanvas
               factionId={unit.factionId}
@@ -91,49 +91,65 @@ export function BottomPanel({
               maxHp={unit.maxHp}
               veterancy={unit.veterancy}
               isMinion={unit.isMinion}
-              size={58}
+              size={50}
             />
           </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h3 className="font-display text-sm md:text-base font-bold text-[#f3ecdd] truncate">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+              <h3 className="font-display text-xs sm:text-sm md:text-base font-bold text-[#f3ecdd] truncate">
                 {bp.name}
               </h3>
-              <span className="font-display text-xs font-bold text-[#e2be73]">
+              <span className="font-display text-[11px] sm:text-xs font-bold text-[#e2be73] shrink-0">
                 Era {ERA_ROMAN[unitEra]}
               </span>
               {unit.veterancy > 0 && (
-                <span className="text-xs font-mono-num text-[#f5c451]">
+                <span className="text-[11px] sm:text-xs font-mono-num text-[#f5c451] shrink-0">
                   {'★'.repeat(unit.veterancy)}
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-2 text-xs text-[#b0a48e] mt-0.5 truncate">
+            <div className="flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs text-[#b0a48e] mt-0.5 truncate">
               <span style={{ color: unitFaction.colorGlow }}>{unitFaction.name}</span>
               <span aria-hidden="true">·</span>
               <span>{bp.roleLabel}</span>
               {terrainTag && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>{terrainTag}</span>
-                </>
+                <span className="hidden sm:inline">
+                  <span aria-hidden="true"> · </span>
+                  {terrainTag}
+                </span>
               )}
             </div>
-            <div className="mt-2 flex items-center gap-2.5 max-w-[260px]">
+            <div className="mt-1.5 flex items-center gap-2 max-w-[260px]">
               <div className="flex-1 h-2 bg-[#090b10] rounded-xs overflow-hidden border border-[#594726]">
                 <div
                   className="h-full transition-all duration-150"
                   style={{ width: `${hpPct}%`, backgroundColor: unitFaction.color }}
                 />
               </div>
-              <span className="font-mono-num text-xs text-[#e8e1d1]">
+              <span className="font-mono-num text-[11px] sm:text-xs text-[#e8e1d1] shrink-0">
                 {unit.hp}/{unit.maxHp} HP
+              </span>
+            </div>
+
+            {/* Compact Unit Stats Strip on Mobile & Tablet */}
+            <div className="flex lg:hidden flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono-num text-[#d6cbb3] mt-1">
+              <span className="inline-flex items-center gap-1">
+                <Swords className="w-3 h-3 text-[#f87171]" /> {unit.attack}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Shield className="w-3 h-3 text-[#60a5fa]" /> {unit.defense}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Crosshair className="w-3 h-3 text-[#e2be73]" /> {unit.range}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Footprints className="w-3 h-3 text-[#34d399]" /> {unit.movesLeft}/{unit.move}
               </span>
             </div>
           </div>
         </div>
 
-        {/* Forged-Iron Stat Strip */}
+        {/* Forged-Iron Stat Strip (Desktop) */}
         <div className="hidden lg:flex items-center gap-5 text-xs border-l border-[#4a3b20] pl-5 shrink-0">
           <div className="flex flex-col">
             <span className="text-[#9ca3af] flex items-center gap-1">
@@ -170,28 +186,30 @@ export function BottomPanel({
         </div>
 
         {/* Unit Actions */}
-        <div className="flex items-center gap-2 shrink-0">
-          {canFortify && (
-            <button
-              type="button"
-              onClick={() => onFortifyUnit(unit)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xs border border-[#594726] bg-[#161b23] text-xs font-semibold text-[#e8e1d1] hover:border-[#c59b49] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <HeartPulse className="w-3.5 h-3.5 text-[#34d399]" />
-              <span>Fortify (+15 HP)</span>
-            </button>
-          )}
-          {hasFriendlyCityUnderUnit && (
-            <button
-              type="button"
-              onClick={() => setPreferCityView(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xs border border-[#8c6b32] bg-[#191d25] text-xs font-semibold text-[#e2be73] hover:border-[#f2d28a] transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Building2 className="w-3.5 h-3.5" />
-              <span>Manage City</span>
-            </button>
-          )}
-        </div>
+        {(canFortify || hasFriendlyCityUnderUnit) && (
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
+            {canFortify && (
+              <button
+                type="button"
+                onClick={() => onFortifyUnit(unit)}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xs border border-[#594726] bg-[#161b23] text-[11px] sm:text-xs font-semibold text-[#e8e1d1] hover:border-[#c59b49] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <HeartPulse className="w-3.5 h-3.5 text-[#34d399] shrink-0" />
+                <span>Fortify (+15 HP)</span>
+              </button>
+            )}
+            {hasFriendlyCityUnderUnit && (
+              <button
+                type="button"
+                onClick={() => setPreferCityView(true)}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xs border border-[#8c6b32] bg-[#191d25] text-[11px] sm:text-xs font-semibold text-[#e2be73] hover:border-[#f2d28a] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Building2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Manage City</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
     );
   };
@@ -205,35 +223,38 @@ export function BottomPanel({
     const isOccupied = garrisonedUnit !== null;
 
     return (
-      <div className="flex items-center justify-between gap-4 w-full min-w-0">
-        <div className="min-w-[165px] shrink-0">
-          <div className="flex items-center gap-2">
-            <Building2 className="w-4 h-4 text-[#e2be73] shrink-0" />
-            <h3 className="font-display text-sm font-bold text-[#f3ecdd] truncate">
-              {city.name}
-            </h3>
-            {hasFriendlyCityUnderUnit && (
-              <button
-                type="button"
-                onClick={() => setPreferCityView(false)}
-                className="text-[11px] text-[#e2be73] hover:underline cursor-pointer shrink-0 ml-1"
-              >
-                Garrison
-              </button>
-            )}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 md:gap-4 w-full min-w-0">
+        <div className="flex flex-wrap md:flex-col items-center md:items-start justify-between gap-x-3 gap-y-1.5 md:min-w-[165px] shrink-0">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <Building2 className="w-4 h-4 text-[#e2be73] shrink-0" />
+              <h3 className="font-display text-xs sm:text-sm font-bold text-[#f3ecdd] truncate">
+                {city.name}
+              </h3>
+              {hasFriendlyCityUnderUnit && (
+                <button
+                  type="button"
+                  onClick={() => setPreferCityView(false)}
+                  className="text-[11px] text-[#e2be73] hover:underline cursor-pointer shrink-0 ml-1 min-h-[28px] px-1"
+                >
+                  Garrison
+                </button>
+              )}
+            </div>
+            <div className="text-[11px] sm:text-xs text-[#9ca3af] font-mono-num mt-0.5 flex items-center gap-1.5 sm:gap-2">
+              <span>HP {city.hp}/{city.maxHp}</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#e2be73]">+{out.gold}G</span>
+              <span className="text-[#60a5fa]">+{out.science}S</span>
+            </div>
           </div>
-          <div className="text-xs text-[#9ca3af] font-mono-num mt-1 flex items-center gap-2">
-            <span>HP {city.hp}/{city.maxHp}</span>
-            <span aria-hidden="true">·</span>
-            <span className="text-[#e2be73]">+{out.gold}G</span>
-            <span className="text-[#60a5fa]">+{out.science}S</span>
-          </div>
-          <div className="flex items-center gap-1.5 mt-1.5">
+
+          <div className="flex items-center gap-1.5 md:mt-1.5">
             <button
               type="button"
               disabled={isAiTurn || playerState.gold < goldCost}
               onClick={() => onUpgradeCity(city, 'gold')}
-              className="px-2 py-1 rounded-xs text-[11px] font-medium border border-[#594726] bg-[#141820] text-[#e8e1d1] hover:border-[#c59b49] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+              className="min-h-[36px] md:min-h-0 px-2.5 md:px-2 py-1 rounded-xs text-[11px] font-medium border border-[#594726] bg-[#141820] text-[#e8e1d1] hover:border-[#c59b49] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
             >
               +Gold ({goldCost}G)
             </button>
@@ -241,14 +262,14 @@ export function BottomPanel({
               type="button"
               disabled={isAiTurn || playerState.gold < sciCost}
               onClick={() => onUpgradeCity(city, 'science')}
-              className="px-2 py-1 rounded-xs text-[11px] font-medium border border-[#594726] bg-[#141820] text-[#e8e1d1] hover:border-[#60a5fa] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+              className="min-h-[36px] md:min-h-0 px-2.5 md:px-2 py-1 rounded-xs text-[11px] font-medium border border-[#594726] bg-[#141820] text-[#e8e1d1] hover:border-[#60a5fa] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
             >
               +Sci ({sciCost}G)
             </button>
           </div>
         </div>
 
-        <div className="flex items-center gap-3 flex-1 min-w-0">
+        <div className="grid grid-cols-2 md:flex items-center gap-1.5 sm:gap-2.5 md:gap-3 flex-1 min-w-0">
           {([
             { bp: bp0, slotIdx: 0 as const },
             { bp: bp1, slotIdx: 1 as const },
@@ -260,29 +281,32 @@ export function BottomPanel({
                 type="button"
                 disabled={!affordable}
                 onClick={() => onRecruitUnit(city, slotIdx)}
-                className={`flex items-center gap-2.5 px-3 py-2 rounded-xs border text-left transition-all flex-1 min-w-0 ${
+                className={`flex items-center gap-2 sm:gap-2.5 min-h-[44px] px-2 sm:px-3 py-1.5 sm:py-2 rounded-xs border text-left transition-all flex-1 min-w-0 ${
                   affordable
                     ? 'border-[#6b532b] bg-[#151a23] hover:border-[#e2be73] hover:bg-[#1c2330] cursor-pointer'
                     : 'border-[#332c20] bg-[#10131a] opacity-55 cursor-not-allowed'
                 }`}
               >
-                <UnitPortraitCanvas
-                  factionId={playerFaction}
-                  era={playerState.era}
-                  slot={bp.slot}
-                  size={44}
-                />
+                <div className="hidden sm:block shrink-0">
+                  <UnitPortraitCanvas
+                    factionId={playerFaction}
+                    era={playerState.era}
+                    slot={bp.slot}
+                    size={42}
+                  />
+                </div>
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-display text-xs font-bold text-[#f3ecdd] truncate">
+                  <div className="flex items-center justify-between gap-1.5 sm:gap-2">
+                    <span className="font-display text-[11px] sm:text-xs font-bold text-[#f3ecdd] truncate">
                       {bp.name}
                     </span>
-                    <span className="font-mono-num text-xs font-semibold text-[#e2be73] shrink-0">
+                    <span className="font-mono-num text-[11px] sm:text-xs font-semibold text-[#e2be73] shrink-0">
                       {bp.cost}G
                     </span>
                   </div>
-                  <div className="text-[11px] text-[#9ca3af] font-mono-num mt-0.5 truncate">
-                    ATK {bp.attack} · HP {bp.maxHp} · RNG {bp.range} · MOV {bp.move}
+                  <div className="text-[10px] sm:text-[11px] text-[#9ca3af] font-mono-num mt-0.5 truncate">
+                    ATK {bp.attack} · HP {bp.maxHp}
+                    <span className="hidden sm:inline"> · RNG {bp.range} · MOV {bp.move}</span>
                   </div>
                 </div>
               </button>
@@ -308,31 +332,44 @@ export function BottomPanel({
     const defBonus = selectedTile ? getTerrainDefenseBonus(selectedTile.terrain) : 0;
 
     return (
-      <div className="flex items-center justify-between gap-5 w-full min-w-0">
+      <div className="flex items-center justify-between gap-3 sm:gap-5 w-full min-w-0">
         <div className="min-w-0">
           {selectedCity ? (
             <>
-              <div className="flex items-center gap-2">
-                <h3 className="font-display text-sm font-bold text-[#f3ecdd]">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-display text-xs sm:text-sm font-bold text-[#f3ecdd] truncate">
                   {selectedCity.name}
                 </h3>
-                <span className="text-xs text-[#b0a48e]">
+                <span className="text-[11px] sm:text-xs text-[#b0a48e]">
                   · {selectedCity.owner ? FACTIONS[selectedCity.owner].name : 'Neutral Fortress'}
                 </span>
               </div>
-              <p className="text-xs text-[#9ca3af] font-mono-num mt-1">
+              <p className="text-[11px] sm:text-xs text-[#9ca3af] font-mono-num mt-0.5 sm:mt-1">
                 Fortress HP {selectedCity.hp}/{selectedCity.maxHp} · Defense Bonus +{defBonus}
               </p>
             </>
           ) : (
             <>
-              <h3 className="font-display text-sm font-bold text-[#f3ecdd]">
+              <h3 className="font-display text-xs sm:text-sm font-bold text-[#f3ecdd]">
                 {terrainLabel}
               </h3>
-              <p className="text-xs text-[#9ca3af] mt-0.5">
-                {selectedTile
-                  ? `Defense Bonus +${defBonus} · Drag map to pan, scroll to zoom`
-                  : 'Select a unit to command or click a friendly city to recruit.'}
+              <p className="text-[11px] sm:text-xs text-[#9ca3af] mt-0.5">
+                {selectedTile ? (
+                  <>
+                    Defense Bonus +{defBonus}
+                    <span className="hidden md:inline"> · Drag map to pan, scroll to zoom</span>
+                    <span className="md:hidden"> · Drag to pan · Pinch to zoom</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="hidden md:inline">
+                      Select a unit to command or click a friendly city to recruit.
+                    </span>
+                    <span className="md:hidden">
+                      Tap a unit or city to command · Drag to pan · Pinch to zoom.
+                    </span>
+                  </>
+                )}
               </p>
             </>
           )}
@@ -356,12 +393,12 @@ export function BottomPanel({
   };
 
   return (
-    <footer className="relative h-[88px] w-full shrink-0 iron-panel border-x-0 border-b-0 border-t-2 border-t-[#785e30] px-5 flex items-center justify-between gap-4 z-20 select-none">
+    <footer className="relative min-h-[76px] md:h-[88px] w-full shrink-0 iron-panel border-x-0 border-b-0 border-t-2 border-t-[#785e30] px-2.5 py-2 md:py-0 md:px-5 flex items-center justify-between gap-2 md:gap-4 z-20 select-none">
       {/* Subtle bronze filigree top hairline */}
       <div className="pointer-events-none absolute inset-x-0 top-0.5 h-px bg-gradient-to-r from-transparent via-[#e2be73]/45 to-transparent" />
 
       {/* Contextual Unit / City Command Panel */}
-      <div className="flex-1 min-w-0 flex items-center pr-2">
+      <div className="flex-1 min-w-0 flex items-center pr-1 md:pr-2">
         {showUnitDetails
           ? renderUnitInfo(selectedUnit)
           : showFriendlyCity
@@ -370,26 +407,26 @@ export function BottomPanel({
       </div>
 
       {/* Right Zone: Ready Unit Cycle & Circular Ornate End Turn Medallion */}
-      <div className="flex items-center gap-4 pl-4 border-l border-[#4a3b20] shrink-0">
+      <div className="flex flex-col-reverse sm:flex-row items-center justify-center gap-1.5 sm:gap-3 md:gap-4 pl-2 md:pl-4 border-l border-[#4a3b20] shrink-0">
         {!isAiTurn && readyUnitsCount > 0 && (
           <button
             type="button"
             onClick={onCycleReadyUnit}
             title="Select Next Ready Unit"
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xs border border-[#6b532b] bg-[#151a23] text-xs font-semibold text-[#e2be73] hover:border-[#f2d28a] transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1 sm:gap-1.5 min-h-[34px] sm:min-h-[38px] px-2 sm:px-3 py-1 sm:py-2 rounded-xs border border-[#6b532b] bg-[#151a23] text-[11px] sm:text-xs font-semibold text-[#e2be73] hover:border-[#f2d28a] transition-colors cursor-pointer whitespace-nowrap"
           >
-            <SkipForward className="w-3.5 h-3.5" />
+            <SkipForward className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
             <span className="font-mono-num">{readyUnitsCount} Ready</span>
           </button>
         )}
 
         {/* Circular Ornate END TURN Medallion */}
-        <div className="relative -mt-6 flex items-center justify-center">
+        <div className="relative -mt-3 sm:-mt-4 md:-mt-6 flex items-center justify-center">
           <button
             type="button"
             disabled={isAiTurn}
             onClick={onEndTurn}
-            className={`w-[92px] h-[92px] rounded-full end-turn-medallion flex flex-col items-center justify-center text-center transition-all duration-150 shrink-0 ${
+            className={`w-[66px] h-[66px] sm:w-[78px] sm:h-[78px] md:w-[92px] md:h-[92px] rounded-full end-turn-medallion flex flex-col items-center justify-center text-center transition-all duration-150 shrink-0 ${
               isAiTurn
                 ? 'opacity-70 cursor-wait'
                 : 'active:scale-95 cursor-pointer'
@@ -397,19 +434,19 @@ export function BottomPanel({
           >
             {isAiTurn ? (
               <>
-                <span className="font-display text-[10px] font-bold tracking-widest text-[#cbd5e1] uppercase leading-tight px-2 truncate max-w-[78px]">
+                <span className="font-display text-[9px] sm:text-[10px] font-bold tracking-widest text-[#cbd5e1] uppercase leading-tight px-1.5 truncate max-w-[60px] sm:max-w-[72px]">
                   {activeAiName ?? 'Rival'}
                 </span>
-                <span className="text-[9px] text-[#94a3b8] uppercase tracking-wider mt-0.5">
+                <span className="text-[8px] sm:text-[9px] text-[#94a3b8] uppercase tracking-wider mt-0.5">
                   Acting...
                 </span>
               </>
             ) : (
               <>
-                <span className="font-display text-[13px] font-extrabold tracking-[0.12em] text-[#f4d791] leading-tight drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+                <span className="font-display text-[11px] sm:text-[12px] md:text-[13px] font-extrabold tracking-[0.1em] md:tracking-[0.12em] text-[#f4d791] leading-tight drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
                   END
                 </span>
-                <span className="font-display text-[13px] font-extrabold tracking-[0.12em] text-[#f4d791] leading-tight drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+                <span className="font-display text-[11px] sm:text-[12px] md:text-[13px] font-extrabold tracking-[0.1em] md:tracking-[0.12em] text-[#f4d791] leading-tight drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
                   TURN
                 </span>
               </>

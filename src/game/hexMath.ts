@@ -4,7 +4,7 @@ import { getEffectiveBlueprint } from './factions';
 export const GRID_COLS = 16;
 export const GRID_ROWS = 12;
 export const HEX_RADIUS = 44;
-export const TILT_Y = 0.78;
+export const TILT_Y = 0.69;
 export const HEX_WIDTH = Math.sqrt(3) * HEX_RADIUS;
 export const HEX_HEIGHT = 2 * HEX_RADIUS * TILT_Y;
 
