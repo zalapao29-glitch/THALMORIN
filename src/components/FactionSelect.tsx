@@ -2,6 +2,7 @@ import { Shield, Swords, Sparkles, Compass } from 'lucide-react';
 import { ERA_ROMAN, FACTION_LIST } from '../game/factions';
 import { Era, FactionId } from '../game/types';
 import { soundEngine } from '../game/audio';
+import { FactionSpritePreview } from './FactionSpritePreview';
 
 interface FactionSelectProps {
   selectedFaction: FactionId;
@@ -35,7 +36,7 @@ export function FactionSelect({
       <header className="relative z-10 flex items-end justify-between border-b border-[#594726]/70 pb-3.5 max-w-[1360px] w-full mx-auto">
         <div>
           <h1 className="font-display text-3xl md:text-4xl font-extrabold tracking-[0.16em] text-[#f0d699] drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]">
-            VALDRIS
+            THALMORIN
           </h1>
           <p className="text-xs md:text-sm text-[#a89f8c] mt-0.5 tracking-wide">
             Turn-Based Dark Fantasy Hex Strategy · 16×12 Procedural Realm · 5 Eras of War
@@ -76,22 +77,29 @@ export function FactionSelect({
               >
                 <div>
                   {/* Faction Banner Title */}
-                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#3a3326]/80">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span
-                        className="w-3.5 h-3.5 rounded-xs shrink-0 border border-black/50"
-                        style={{
-                          backgroundColor: faction.color,
-                          boxShadow: `0 0 10px ${faction.colorSoft}`,
-                        }}
+                  <div className="flex items-center justify-between gap-2.5 pb-2.5 border-b border-[#3a3326]/80">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <FactionSpritePreview
+                        factionId={faction.id}
+                        glowColor={faction.colorGlow}
+                        softColor={faction.colorSoft}
+                        size={52}
                       />
-                      <h2 className="font-display text-base font-bold tracking-wide text-[#f2ebd9] truncate">
-                        {faction.name}
-                      </h2>
+                      <div className="min-w-0">
+                        <h2
+                          className="font-display text-base font-bold tracking-wide truncate"
+                          style={{ color: '#f2ebd9' }}
+                        >
+                          {faction.name}
+                        </h2>
+                        <span
+                          className="text-[11px] font-semibold block truncate mt-0.5"
+                          style={{ color: faction.colorGlow }}
+                        >
+                          {faction.subtitle}
+                        </span>
+                      </div>
                     </div>
-                    <span className="text-[11px] font-medium text-[#b0a48e] shrink-0">
-                      {faction.subtitle}
-                    </span>
                   </div>
 
                   {/* Passive Trait */}
@@ -110,17 +118,24 @@ export function FactionSelect({
                 {/* 5-Era Evolution Roster */}
                 <div className="mt-3 pt-2.5 border-t border-[#312b21] space-y-1">
                   {eras.map((era) => {
-                    const pair = faction.units[era];
+                    const roster = faction.units[era];
+                    const rosterNames = roster.map((u) => u.name).join(' / ');
                     return (
                       <div
                         key={era}
+                        title={rosterNames}
                         className="flex items-center justify-between gap-2 text-[11px] leading-tight"
                       >
                         <span className="font-display font-bold text-[#c59b49] w-6 shrink-0">
                           {ERA_ROMAN[era]}
                         </span>
                         <span className="text-[#cbd5e1] truncate flex-1">
-                          {pair[0].name} <span className="text-[#64748b]">/</span> {pair[1].name}
+                          {roster.map((u, idx) => (
+                            <span key={`${u.slot}-${u.name}`}>
+                              {idx > 0 && <span className="text-[#64748b]"> / </span>}
+                              {u.name}
+                            </span>
+                          ))}
                         </span>
                       </div>
                     );

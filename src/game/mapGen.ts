@@ -142,7 +142,11 @@ export function generateBattleMap(
     hp: 150,
     maxHp: 150,
     goldLevel: 1,
-    scienceLevel: 1,
+    defenseLevel: 1,
+    population: 1,
+    food: 0,
+    foodNeeded: 12,
+    building: null,
     isCapital: true,
   }));
 
@@ -174,7 +178,11 @@ export function generateBattleMap(
       hp: 100,
       maxHp: 100,
       goldLevel: 1,
-      scienceLevel: 1,
+      defenseLevel: 1,
+      population: 1,
+      food: 0,
+      foodNeeded: 12,
+      building: null,
       isCapital: false,
     });
     neutralIdx++;
@@ -261,17 +269,7 @@ export function generateBattleMap(
     }
   }
 
-  // Place 3-4 strategic Stone Bridges across the river
-  const bridgeRows = [2, 5, 8, 10];
-  for (const br of bridgeRows) {
-    const rowWater = riverCoords.filter((rc) => rc.row === br);
-    if (rowWater.length > 0) {
-      const target = rowWater[0];
-      grid[target.row][target.col].hasBridge = true;
-    }
-  }
-
-  // Optional secondary marshy lake pocket
+  // Optional secondary marshy lake pocket (generated before bridge placement)
   const lakeCol = 2 + Math.floor(rand() * (GRID_COLS - 4));
   const lakeRow = 2 + Math.floor(rand() * (GRID_ROWS - 4));
   if (!cityCoords.has(hexKey(lakeCol, lakeRow))) {
@@ -289,6 +287,8 @@ export function generateBattleMap(
     grid[city.row][city.col].terrain = 'city';
     grid[city.row][city.col].elevation = 1;
     grid[city.row][city.col].hasBridge = false;
+    grid[city.row][city.col].owner = city.owner;
+    grid[city.row][city.col].ownerCityId = city.id;
 
     if (city.isCapital) {
       let openCount = 0;
@@ -311,6 +311,73 @@ export function generateBattleMap(
             if (openCount >= 4) break;
           }
         }
+      }
+    }
+  }
+
+  // Helper: true only when a water hex is a narrow crossing connecting two passable land hexes on opposite sides
+  const EDGE_EVEN: [number, number][] = [
+    [+1, 0],
+    [0, +1],
+    [-1, +1],
+    [-1, 0],
+    [-1, -1],
+    [0, -1],
+  ];
+  const EDGE_ODD: [number, number][] = [
+    [+1, 0],
+    [+1, +1],
+    [0, +1],
+    [-1, 0],
+    [0, -1],
+    [+1, -1],
+  ];
+  const getEdgeTile = (c: number, r: number, e: number): HexTile | null => {
+    const [dc, dr] = (r & 1 ? EDGE_ODD : EDGE_EVEN)[e];
+    const nc = c + dc;
+    const nr = r + dr;
+    if (nc < 0 || nc >= GRID_COLS || nr < 0 || nr >= GRID_ROWS) return null;
+    return grid[nr][nc];
+  };
+  const isPassableLand = (t: HexTile | null): boolean =>
+    t !== null && t.terrain !== 'water' && t.terrain !== 'mountain';
+  const isNarrowRiverCrossing = (c: number, r: number): boolean => {
+    const tile = grid[r]?.[c];
+    if (!tile || tile.terrain !== 'water') return false;
+    let hasWaterNeighbor = false;
+    let hasOppositeLandPair = false;
+    for (let e = 0; e < 6; e++) {
+      const nb = getEdgeTile(c, r, e);
+      if (nb?.terrain === 'water') hasWaterNeighbor = true;
+    }
+    for (let e = 0; e < 3; e++) {
+      const sideA = getEdgeTile(c, r, e);
+      const sideB = getEdgeTile(c, r, e + 3);
+      if (isPassableLand(sideA) && isPassableLand(sideB)) {
+        hasOppositeLandPair = true;
+        break;
+      }
+    }
+    return hasWaterNeighbor && hasOppositeLandPair;
+  };
+
+  // Place 3-4 strategic bridges ONLY on narrow river crossings between opposite land banks
+  const bridgeRows = [2, 5, 8, 10];
+  for (const br of bridgeRows) {
+    const candidateRows = [br, br - 1, br + 1].filter((r) => r >= 0 && r < GRID_ROWS);
+    let placed = false;
+    for (const r of candidateRows) {
+      if (placed) break;
+      const rowWater = riverCoords.filter((rc) => rc.row === r);
+      for (const rc of rowWater) {
+        if (!isNarrowRiverCrossing(rc.col, rc.row)) continue;
+        const nearExistingBridge = getNeighbors(rc.col, rc.row).some(
+          (nb) => grid[nb.row][nb.col].hasBridge
+        );
+        if (nearExistingBridge) continue;
+        grid[rc.row][rc.col].hasBridge = true;
+        placed = true;
+        break;
       }
     }
   }
@@ -346,7 +413,12 @@ export function generateBattleMap(
         tile.terrain = 'plains';
         tile.elevation = 0;
       } else if (tile.terrain === 'water' && !tile.hasBridge) {
-        tile.hasBridge = true;
+        if (isNarrowRiverCrossing(next.col, next.row)) {
+          tile.hasBridge = true;
+        } else {
+          tile.terrain = 'plains';
+          tile.elevation = 0;
+        }
       }
       cur = next;
     }

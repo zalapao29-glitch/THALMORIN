@@ -64,7 +64,9 @@ export function UnitPortraitCanvas({
       isMinion,
     };
 
-    drawUnitToken(ctx, size / 2, size * 0.72, mockUnit, era, false, 0, size / 84, true);
+    const portraitScale = slot === 'unique' ? size / 77 : size / 70;
+    const baselineY = slot === 'unique' ? size * 0.77 : size * 0.74;
+    drawUnitToken(ctx, size / 2, baselineY, mockUnit, era, false, 0, portraitScale, true);
   }, [factionId, era, slot, hp, maxHp, veterancy, isMinion, size, spriteTick]);
 
   return (

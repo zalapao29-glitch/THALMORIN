@@ -1,40 +1,77 @@
 import { useEffect, useState } from 'react';
 import {
-  Shield,
-  Swords,
+  Building2,
+  Check,
+  Construction,
   Crosshair,
   Footprints,
+  Hammer,
   HeartPulse,
+  Landmark,
+  Lock,
+  Shield,
   SkipForward,
-  Building2,
+  Sparkles,
+  Sprout,
+  Swords,
 } from 'lucide-react';
-import { ERA_ROMAN, FACTIONS, getEffectiveBlueprint } from '../game/factions';
+import { CITY_BUILDINGS } from '../data/techTreeData';
 import {
+  BRIDGE_BUILD_GOLD_COST,
+  BuilderTileAction,
+  getCityDefenseUpgradeCost,
   getCityGoldUpgradeCost,
   getCityOutput,
-  getCityScienceUpgradeCost,
+  getCityRecruitOptions,
   getUnitBlueprintForUnit,
+  getUnlockedBuildings,
 } from '../game/engine';
+import { ERA_ROMAN, FACTIONS } from '../game/factions';
 import { getFactionTerrainTag, getTerrainDefenseBonus } from '../game/hexMath';
-import { CityData, FactionId, FactionState, HexTile, UnitInstance } from '../game/types';
+import {
+  CityBuildingId,
+  CityData,
+  Era,
+  FactionId,
+  FactionState,
+  HexTile,
+  UnitInstance,
+  UnitSlot,
+  VisibilityState,
+} from '../game/types';
 import { UnitPortraitCanvas } from './UnitPortraitCanvas';
 
 interface BottomPanelProps {
   playerFaction: FactionId;
   playerState: FactionState;
+  grid: HexTile[][];
+  allCities: CityData[];
   selectedTile: HexTile | null;
+  selectedTileVisibility?: VisibilityState;
   selectedUnit: UnitInstance | null;
   selectedCity: CityData | null;
   garrisonedUnit: UnitInstance | null;
   factions: Record<FactionId, FactionState>;
   ownedCities: CityData[];
   readyUnitsCount: number;
+  bridgeableCount: number;
+  isBridgeMode: boolean;
+  spawnableCount: number;
+  isSpawnMode: boolean;
+  canFoundCity: { ok: boolean; reason?: string };
+  builderAction: BuilderTileAction | null;
   isAiTurn: boolean;
   activeAiName: string | null;
-  onRecruitUnit: (city: CityData, slotIndex: 0 | 1) => void;
-  onUpgradeCity: (city: CityData, type: 'gold' | 'science') => void;
+  onRecruitUnit: (city: CityData, slot: UnitSlot, sourceEra: Era) => void;
+  onUpgradeCity: (city: CityData, type: 'gold' | 'defense') => void;
+  onConstructBuilding: (city: CityData, buildingId: CityBuildingId) => void;
   onFortifyUnit: (unit: UnitInstance) => void;
+  onFoundCity: (unit: UnitInstance) => void;
+  onBuildImprovement: (unit: UnitInstance) => void;
+  onToggleBridgeMode: () => void;
+  onToggleSpawnMode: () => void;
   onSelectCity: (city: CityData) => void;
+  onOpenResearch: () => void;
   onCycleReadyUnit: () => void;
   onEndTurn: () => void;
 }
@@ -42,19 +79,34 @@ interface BottomPanelProps {
 export function BottomPanel({
   playerFaction,
   playerState,
+  grid,
+  allCities,
   selectedTile,
+  selectedTileVisibility,
   selectedUnit,
   selectedCity,
   garrisonedUnit,
   factions,
   ownedCities,
   readyUnitsCount,
+  bridgeableCount,
+  isBridgeMode,
+  spawnableCount,
+  isSpawnMode,
+  canFoundCity,
+  builderAction,
   isAiTurn,
   activeAiName,
   onRecruitUnit,
   onUpgradeCity,
+  onConstructBuilding,
   onFortifyUnit,
+  onFoundCity,
+  onBuildImprovement,
+  onToggleBridgeMode,
+  onToggleSpawnMode,
   onSelectCity,
+  onOpenResearch,
   onCycleReadyUnit,
   onEndTurn,
 }: BottomPanelProps) {
@@ -72,12 +124,25 @@ export function BottomPanel({
 
   const renderUnitInfo = (unit: UnitInstance) => {
     const unitFaction = FACTIONS[unit.factionId];
-    const unitEra = factions[unit.factionId].era;
-    const bp = getUnitBlueprintForUnit(unit, unitEra);
+    const unitFactionState = factions[unit.factionId];
+    const unitEra = unit.era ?? unitFactionState.era;
+    const bp = getUnitBlueprintForUnit(unit, unitEra, unitFactionState.researchedTechIds);
     const isOwn = unit.factionId === playerFaction;
     const terrainTag = getFactionTerrainTag(unit.factionId);
     const hpPct = Math.max(0, Math.min(100, Math.round((unit.hp / unit.maxHp) * 100)));
-    const canFortify = isOwn && !isAiTurn && unit.movesLeft > 0 && !unit.hasAttacked;
+    const isCivilianUnit = Boolean(unit.isCivilian || unit.slot === 'builder' || unit.slot === 'settler');
+    const canFortify = isOwn && !isAiTurn && !isCivilianUnit && unit.movesLeft > 0 && !unit.hasAttacked;
+    const canBuildBridge = isOwn && !isAiTurn && bridgeableCount > 0;
+    const isBuilder = unit.slot === 'builder';
+    const isSettler = unit.slot === 'settler';
+    const canAffordBridge = isBuilder
+      ? (unit.chargesLeft ?? 0) > 0
+      : playerState.gold >= BRIDGE_BUILD_GOLD_COST;
+    const hasSpawnAbility = isOwn && !isAiTurn && bp.activeAbility === 'spawn_broodling';
+    const spawnCooldown = unit.abilityCooldown ?? 0;
+    const canSpawnNow = hasSpawnAbility && spawnCooldown === 0 && spawnableCount > 0;
+    const showFoundCity = isOwn && !isAiTurn && isSettler;
+    const showBuilderImprove = isOwn && !isAiTurn && isBuilder && builderAction !== null;
 
     return (
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 md:gap-5 w-full min-w-0">
@@ -100,20 +165,57 @@ export function BottomPanel({
                 {bp.name}
               </h3>
               <span className="font-display text-[11px] sm:text-xs font-bold text-[#e2be73] shrink-0">
-                Era {ERA_ROMAN[unitEra]}
+                {isCivilianUnit ? 'Civilian' : bp.isUnique ? 'Unique' : `Era ${ERA_ROMAN[unitEra]}`}
               </span>
+              {isBuilder && (
+                <span className="text-[11px] sm:text-xs font-mono-num font-semibold text-[#34d399] shrink-0">
+                  · {unit.chargesLeft ?? 0}/3 Charges
+                </span>
+              )}
               {unit.veterancy > 0 && (
                 <span className="text-[11px] sm:text-xs font-mono-num text-[#f5c451] shrink-0">
                   {'★'.repeat(unit.veterancy)}
                 </span>
+              )}
+              {unit.rooted && (
+                <span className="text-[11px] font-semibold text-[#f87171]">· Rooted</span>
               )}
             </div>
             <div className="flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs text-[#b0a48e] mt-0.5 truncate">
               <span style={{ color: unitFaction.colorGlow }}>{unitFaction.name}</span>
               <span aria-hidden="true">·</span>
               <span>{bp.roleLabel}</span>
-              {terrainTag && (
-                <span className="hidden sm:inline">
+              {bp.flankBonus && (
+                <span className="hidden sm:inline text-[#e2be73]">· +35% Flank</span>
+              )}
+              {bp.siegeBonus && (
+                <span className="hidden sm:inline text-[#fb923c]">· +65% Siege</span>
+              )}
+              {bp.healAura && (
+                <span className="hidden sm:inline text-[#34d399]">· Heal Aura +{bp.healAura}</span>
+              )}
+              {bp.rangedResist && (
+                <span className="hidden sm:inline text-[#60a5fa]">· 50% Ranged Resist</span>
+              )}
+              {(bp.activeAbility === 'spawn_broodling' || bp.spawnsSwarm) && (
+                <span className="hidden sm:inline text-[#c084fc]">
+                  · Spawn Broodling (3T CD)
+                </span>
+              )}
+              {bp.rootsTarget && (
+                <span className="hidden sm:inline text-[#34d399]">· 50% Pierce &amp; Root</span>
+              )}
+              {bp.ignoresTerrain && (
+                <span className="hidden sm:inline text-[#2dd4bf]">· Ignores Terrain</span>
+              )}
+              {bp.aoeSplash && (
+                <span className="hidden sm:inline text-[#f87171]">· 50% AoE Fire</span>
+              )}
+              {unit.isFortified && (
+                <span className="text-[#34d399]">· Fortified</span>
+              )}
+              {terrainTag && !isCivilianUnit && (
+                <span className="hidden xl:inline">
                   <span aria-hidden="true"> · </span>
                   {terrainTag}
                 </span>
@@ -186,8 +288,112 @@ export function BottomPanel({
         </div>
 
         {/* Unit Actions */}
-        {(canFortify || hasFriendlyCityUnderUnit) && (
+        {(showFoundCity ||
+          showBuilderImprove ||
+          canFortify ||
+          canBuildBridge ||
+          hasSpawnAbility ||
+          hasFriendlyCityUnderUnit) && (
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
+            {showFoundCity && (
+              <button
+                type="button"
+                disabled={!canFoundCity.ok}
+                onClick={() => onFoundCity(unit)}
+                title={
+                  canFoundCity.ok
+                    ? 'Consume Settler to found a new Population 1 city here'
+                    : canFoundCity.reason
+                }
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 sm:py-2 rounded-xs border text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
+                  canFoundCity.ok
+                    ? 'border-[#e2be73] bg-[#2a2211] text-[#f5d78e] hover:border-[#f5d78e] hover:bg-[#382d16] cursor-pointer'
+                    : 'border-[#332c20] bg-[#10131a] text-[#78716c] cursor-not-allowed'
+                }`}
+              >
+                <Landmark className="w-3.5 h-3.5 text-[#e2be73] shrink-0" />
+                <span>
+                  {canFoundCity.ok
+                    ? 'Found City'
+                    : canFoundCity.reason?.includes('3+')
+                    ? 'Found City (<3 Hexes)'
+                    : 'Found City (Invalid Tile)'}
+                </span>
+              </button>
+            )}
+            {showBuilderImprove && builderAction && (
+              <button
+                type="button"
+                onClick={() => onBuildImprovement(unit)}
+                title={`${builderAction.label} (${builderAction.yieldSummary}) — Uses 1 Build Charge`}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 sm:py-2 rounded-xs border border-[#34d399] bg-[#10261d] text-[11px] sm:text-xs font-semibold text-[#a7f3d0] hover:border-[#6ee7b7] hover:bg-[#143326] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Sprout className="w-3.5 h-3.5 text-[#34d399] shrink-0" />
+                <span>
+                  {builderAction.label} ({builderAction.yieldSummary})
+                </span>
+              </button>
+            )}
+            {hasSpawnAbility && (
+              <button
+                type="button"
+                disabled={!isSpawnMode && !canSpawnNow}
+                onClick={onToggleSpawnMode}
+                title={
+                  spawnCooldown > 0
+                    ? `Spawn Broodling on cooldown (${spawnCooldown} turns remaining)`
+                    : spawnableCount === 0
+                    ? 'No empty adjacent passable tile available'
+                    : 'Summon a Melee Swarm Broodling on an adjacent empty tile (3-turn cooldown)'
+                }
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xs border text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
+                  isSpawnMode
+                    ? 'border-[#e879f9] bg-[#3b1754] text-[#fae8ff] cursor-pointer'
+                    : canSpawnNow
+                    ? 'border-[#a855f7] bg-[#21132e] text-[#e9d5ff] hover:border-[#d8b4fe] hover:bg-[#2b183d] cursor-pointer'
+                    : 'border-[#332c20] bg-[#10131a] text-[#78716c] cursor-not-allowed'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#c084fc] shrink-0" />
+                <span>
+                  {isSpawnMode
+                    ? 'Click Tile (Cancel)'
+                    : spawnCooldown > 0
+                    ? `Spawn Broodling (${spawnCooldown}T)`
+                    : spawnableCount === 0
+                    ? 'Spawn Broodling (Blocked)'
+                    : 'Spawn Broodling'}
+                </span>
+              </button>
+            )}
+            {canBuildBridge && (
+              <button
+                type="button"
+                disabled={!isBridgeMode && !canAffordBridge}
+                onClick={onToggleBridgeMode}
+                title={
+                  isBuilder
+                    ? 'Span an adjacent water hex with a stone-timber bridge (1 Build Charge)'
+                    : `Span an adjacent water hex with a stone-timber bridge (${BRIDGE_BUILD_GOLD_COST}G)`
+                }
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xs border text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
+                  isBridgeMode
+                    ? 'border-[#f5d78e] bg-[#402d11] text-[#fef3c7] cursor-pointer'
+                    : canAffordBridge
+                    ? 'border-[#8c6b32] bg-[#161b23] text-[#e2be73] hover:border-[#f2d28a] cursor-pointer'
+                    : 'border-[#332c20] bg-[#10131a] text-[#78716c] cursor-not-allowed'
+                }`}
+              >
+                <Construction className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {isBridgeMode
+                    ? 'Click Water Hex (Cancel)'
+                    : isBuilder
+                    ? 'Build Bridge (1 Charge)'
+                    : `Build Bridge (${BRIDGE_BUILD_GOLD_COST}G)`}
+                </span>
+              </button>
+            )}
             {canFortify && (
               <button
                 type="button"
@@ -215,19 +421,56 @@ export function BottomPanel({
   };
 
   const renderCityPanel = (city: CityData) => {
-    const bp0 = getEffectiveBlueprint(playerFaction, playerState.era, 0);
-    const bp1 = getEffectiveBlueprint(playerFaction, playerState.era, 1);
-    const out = getCityOutput(city, playerFaction);
+    const recruitOptions = getCityRecruitOptions(playerState, city);
+    const militaryOptions = recruitOptions.filter((o) => !o.blueprint.isCivilian);
+    const civilianOptions = recruitOptions.filter((o) => o.blueprint.isCivilian);
+    const cityOut = getCityOutput(city, playerFaction, grid, allCities);
     const goldCost = getCityGoldUpgradeCost(city);
-    const sciCost = getCityScienceUpgradeCost(city);
+    const defCost = getCityDefenseUpgradeCost(city);
     const isOccupied = garrisonedUnit !== null;
+    const unlockedBuildings = getUnlockedBuildings(playerState);
+    const constructedBuilding = city.building ? CITY_BUILDINGS[city.building] : null;
+    const pop = city.population ?? 1;
+    const food = city.food ?? 0;
+    const foodNeeded = city.foodNeeded ?? 12;
+
+    const slotTag = (slot: UnitSlot) => {
+      switch (slot) {
+        case 'melee':
+          return 'Melee';
+        case 'ranged':
+          return 'Ranged';
+        case 'cavalry':
+          return 'Cavalry';
+        case 'siege':
+          return 'Siege';
+        case 'unique':
+          return 'Unique';
+        case 'builder':
+          return 'Builder';
+        case 'settler':
+          return 'Settler';
+      }
+    };
+
+    const gridColsClass =
+      militaryOptions.length >= 5
+        ? 'grid-cols-2 lg:grid-cols-5'
+        : militaryOptions.length > 2
+        ? 'grid-cols-2 lg:grid-cols-4'
+        : 'grid-cols-2';
 
     return (
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 md:gap-4 w-full min-w-0">
-        <div className="flex flex-wrap md:flex-col items-center md:items-start justify-between gap-x-3 gap-y-1.5 md:min-w-[165px] shrink-0">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 md:gap-3.5 w-full min-w-0">
+        <div className="flex flex-wrap md:flex-col items-center md:items-start justify-between gap-x-3 gap-y-1 md:min-w-[178px] shrink-0">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 sm:gap-2">
-              <Building2 className="w-4 h-4 text-[#e2be73] shrink-0" />
+              <span
+                title={`City Population ${pop} (+${pop * 2}G, +${pop}S/t · Expands border every 2 Pop)`}
+                className="inline-flex items-center justify-center min-w-[20px] h-[20px] px-1 rounded-xs border border-[#34d399] bg-[#0f261d] font-mono-num text-[11px] font-bold text-[#6ee7b7] shrink-0"
+              >
+                {pop}
+              </span>
               <h3 className="font-display text-xs sm:text-sm font-bold text-[#f3ecdd] truncate">
                 {city.name}
               </h3>
@@ -241,81 +484,208 @@ export function BottomPanel({
                 </button>
               )}
             </div>
-            <div className="text-[11px] sm:text-xs text-[#9ca3af] font-mono-num mt-0.5 flex items-center gap-1.5 sm:gap-2">
+            <div className="text-[11px] text-[#9ca3af] font-mono-num mt-0.5 flex items-center gap-1.5 flex-wrap">
               <span>HP {city.hp}/{city.maxHp}</span>
               <span aria-hidden="true">·</span>
-              <span className="text-[#e2be73]">+{out.gold}G</span>
-              <span className="text-[#60a5fa]">+{out.science}S</span>
+              <span className="text-[#e2be73]">+{cityOut.gold}G</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#7dd3fc]">+{cityOut.science}S</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#6ee7b7]" title="Food Growth Progress">
+                Food {food}/{foodNeeded} (+{cityOut.food})
+              </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 md:mt-1.5">
+          <div className="flex items-center gap-1.5 md:mt-0.5">
             <button
               type="button"
               disabled={isAiTurn || playerState.gold < goldCost}
               onClick={() => onUpgradeCity(city, 'gold')}
-              className="min-h-[36px] md:min-h-0 px-2.5 md:px-2 py-1 rounded-xs text-[11px] font-medium border border-[#594726] bg-[#141820] text-[#e8e1d1] hover:border-[#c59b49] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+              title="Upgrade City Tax Hall (+12 base Gold/turn)"
+              className="min-h-[34px] md:min-h-0 px-2.5 md:px-2 py-1 rounded-xs text-[11px] font-medium border border-[#594726] bg-[#141820] text-[#e8e1d1] hover:border-[#c59b49] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
             >
               +Gold ({goldCost}G)
             </button>
             <button
               type="button"
-              disabled={isAiTurn || playerState.gold < sciCost}
-              onClick={() => onUpgradeCity(city, 'science')}
-              className="min-h-[36px] md:min-h-0 px-2.5 md:px-2 py-1 rounded-xs text-[11px] font-medium border border-[#594726] bg-[#141820] text-[#e8e1d1] hover:border-[#60a5fa] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+              disabled={isAiTurn || playerState.gold < defCost}
+              onClick={() => onUpgradeCity(city, 'defense')}
+              title="Reinforce City Walls (+25 Max HP, +30 HP & +14% Defense)"
+              className="min-h-[34px] md:min-h-0 px-2.5 md:px-2 py-1 rounded-xs text-[11px] font-medium border border-[#594726] bg-[#141820] text-[#e8e1d1] hover:border-[#34d399] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
             >
-              +Sci ({sciCost}G)
+              +Walls ({defCost}G)
             </button>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 md:flex items-center gap-1.5 sm:gap-2.5 md:gap-3 flex-1 min-w-0">
-          {([
-            { bp: bp0, slotIdx: 0 as const },
-            { bp: bp1, slotIdx: 1 as const },
-          ]).map(({ bp, slotIdx }) => {
-            const affordable = playerState.gold >= bp.cost && !isOccupied && !isAiTurn;
-            return (
-              <button
-                key={bp.name}
-                type="button"
-                disabled={!affordable}
-                onClick={() => onRecruitUnit(city, slotIdx)}
-                className={`flex items-center gap-2 sm:gap-2.5 min-h-[44px] px-2 sm:px-3 py-1.5 sm:py-2 rounded-xs border text-left transition-all flex-1 min-w-0 ${
-                  affordable
-                    ? 'border-[#6b532b] bg-[#151a23] hover:border-[#e2be73] hover:bg-[#1c2330] cursor-pointer'
-                    : 'border-[#332c20] bg-[#10131a] opacity-55 cursor-not-allowed'
-                }`}
+        {/* Center: Military Recruitment Grid + Civilian & Building Strip */}
+        <div className="flex-1 min-w-0 flex flex-col gap-1.5">
+          <div className={`grid gap-1.5 sm:gap-2 min-w-0 ${gridColsClass}`}>
+            {militaryOptions.map((opt) => {
+              const { blueprint: bp, sourceEra, unlocked, requiredTechName } = opt;
+
+              if (!unlocked) {
+                return (
+                  <button
+                    key={`locked-${sourceEra}-${bp.slot}-${bp.name}`}
+                    type="button"
+                    disabled={isAiTurn}
+                    onClick={onOpenResearch}
+                    title={`Research ${requiredTechName ?? 'Tech'} to unlock ${bp.name}`}
+                    className="flex items-center gap-1.5 sm:gap-2 min-h-[44px] px-2 sm:px-2.5 py-1.5 rounded-xs border border-[#3a3122] bg-[#0e1118] text-left opacity-75 hover:opacity-100 hover:border-[#8c6b32] transition-all min-w-0 cursor-pointer"
+                  >
+                    <div className="hidden sm:flex w-[36px] h-[36px] rounded bg-[#0a0d13] border border-[#2d3542] items-center justify-center shrink-0">
+                      <Lock className="w-4 h-4 text-[#b8a98a]" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-display text-[11px] sm:text-xs font-bold text-[#a89f8c] truncate">
+                          {bp.name}
+                        </span>
+                        <Lock className="w-3 h-3 text-[#e2be73] sm:hidden shrink-0" />
+                      </div>
+                      <div className="text-[10px] text-[#e2be73] font-mono-num mt-0.5 truncate">
+                        Needs {requiredTechName ?? 'Tech'}
+                      </div>
+                    </div>
+                  </button>
+                );
+              }
+
+              const affordable = playerState.gold >= bp.cost && !isOccupied && !isAiTurn;
+              return (
+                <button
+                  key={`${sourceEra}-${bp.slot}-${bp.name}`}
+                  type="button"
+                  disabled={!affordable}
+                  onClick={() => onRecruitUnit(city, bp.slot, sourceEra)}
+                  title={`${bp.name} — ${bp.roleLabel}`}
+                  className={`flex items-center gap-1.5 sm:gap-2 min-h-[44px] px-2 sm:px-2.5 py-1.5 rounded-xs border text-left transition-all min-w-0 ${
+                    bp.isUnique
+                      ? affordable
+                        ? 'border-[#c59b49] bg-[#1e1a12] hover:border-[#f5d78e] hover:bg-[#272115] cursor-pointer'
+                        : 'border-[#4a3b20] bg-[#14120e] opacity-55 cursor-not-allowed'
+                      : affordable
+                      ? 'border-[#6b532b] bg-[#151a23] hover:border-[#e2be73] hover:bg-[#1c2330] cursor-pointer'
+                      : 'border-[#332c20] bg-[#10131a] opacity-55 cursor-not-allowed'
+                  }`}
+                >
+                  <div className={bp.isUnique ? 'shrink-0' : 'hidden sm:block shrink-0'}>
+                    <UnitPortraitCanvas
+                      factionId={playerFaction}
+                      era={sourceEra}
+                      slot={bp.slot}
+                      size={36}
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-display text-[11px] sm:text-xs font-bold text-[#f3ecdd] truncate">
+                        {bp.name}
+                      </span>
+                      <span className="font-mono-num text-[11px] sm:text-xs font-semibold text-[#e2be73] shrink-0">
+                        {bp.cost}G
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-[#9ca3af] font-mono-num mt-0.5 truncate">
+                      <span className="text-[#c59b49]">
+                        {bp.isUnique ? '★' : `E${ERA_ROMAN[sourceEra]} `}
+                        {slotTag(bp.slot)}
+                      </span>
+                      <span> · A{bp.attack}</span>
+                      <span className="hidden sm:inline"> · R{bp.range} · M{bp.move}</span>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Civilians (Builder / Settler) & 1-Per-City Structure Strip */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <span className="inline-flex items-center gap-1 text-[10px] font-display uppercase tracking-wider text-[#b8a98a] shrink-0">
+              <span>Civilians:</span>
+            </span>
+            {civilianOptions.map((opt) => {
+              const bp = opt.blueprint;
+              const affordable = playerState.gold >= bp.cost && !isOccupied && !isAiTurn;
+              return (
+                <button
+                  key={`civ-${bp.slot}`}
+                  type="button"
+                  disabled={!affordable}
+                  onClick={() => onRecruitUnit(city, bp.slot, opt.sourceEra)}
+                  title={`${bp.name} — ${bp.roleLabel}`}
+                  className={`inline-flex items-center gap-1.5 min-h-[28px] px-2 py-0.5 rounded-xs border text-[11px] transition-colors whitespace-nowrap shrink-0 ${
+                    affordable
+                      ? 'border-[#34d399]/60 bg-[#0e2019] text-[#d1fae5] hover:border-[#6ee7b7] cursor-pointer'
+                      : 'border-[#2c3340] bg-[#101319] text-[#6b7280] cursor-not-allowed'
+                  }`}
+                >
+                  <span className="font-display font-semibold">{bp.name}</span>
+                  <span className="font-mono-num text-[#e2be73]">{bp.cost}G</span>
+                </button>
+              );
+            })}
+
+            <span className="h-3.5 w-px bg-[#4a3b20] mx-0.5 shrink-0" />
+
+            <span className="inline-flex items-center gap-1 text-[10px] font-display uppercase tracking-wider text-[#b8a98a] shrink-0">
+              <Hammer className="w-3 h-3 text-[#e2be73]" />
+              <span>Building:</span>
+            </span>
+
+            {constructedBuilding ? (
+              <div
+                title={constructedBuilding.summary}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs border border-[#34d399]/40 bg-[#0f1f1a] text-[11px] text-[#d1fae5] whitespace-nowrap"
               >
-                <div className="hidden sm:block shrink-0">
-                  <UnitPortraitCanvas
-                    factionId={playerFaction}
-                    era={playerState.era}
-                    slot={bp.slot}
-                    size={42}
-                  />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-1.5 sm:gap-2">
-                    <span className="font-display text-[11px] sm:text-xs font-bold text-[#f3ecdd] truncate">
-                      {bp.name}
-                    </span>
-                    <span className="font-mono-num text-[11px] sm:text-xs font-semibold text-[#e2be73] shrink-0">
-                      {bp.cost}G
-                    </span>
-                  </div>
-                  <div className="text-[10px] sm:text-[11px] text-[#9ca3af] font-mono-num mt-0.5 truncate">
-                    ATK {bp.attack} · HP {bp.maxHp}
-                    <span className="hidden sm:inline"> · RNG {bp.range} · MOV {bp.move}</span>
-                  </div>
-                </div>
+                <Check className="w-3 h-3 text-[#34d399] shrink-0" />
+                <span className="font-display font-bold">{constructedBuilding.name}</span>
+                <span className="text-[#9ca3af] hidden sm:inline">
+                  — {constructedBuilding.summary}
+                </span>
+              </div>
+            ) : unlockedBuildings.length > 0 ? (
+              unlockedBuildings.map((b) => {
+                const canBuild = !isAiTurn && playerState.gold >= b.cost;
+                return (
+                  <button
+                    key={b.id}
+                    type="button"
+                    disabled={!canBuild}
+                    onClick={() => onConstructBuilding(city, b.id)}
+                    title={b.summary}
+                    className={`inline-flex items-center gap-1.5 min-h-[28px] px-2 py-0.5 rounded-xs border text-[11px] transition-colors whitespace-nowrap shrink-0 ${
+                      b.uniqueFaction
+                        ? canBuild
+                          ? 'border-[#c59b49] bg-[#211b10] text-[#f4d791] hover:border-[#f5d78e] cursor-pointer'
+                          : 'border-[#3e331f] bg-[#14120e] text-[#78716c] cursor-not-allowed'
+                        : canBuild
+                        ? 'border-[#594726] bg-[#141923] text-[#e8e1d1] hover:border-[#e2be73] cursor-pointer'
+                        : 'border-[#2c3340] bg-[#101319] text-[#6b7280] cursor-not-allowed'
+                    }`}
+                  >
+                    <span className="font-display font-semibold">{b.name}</span>
+                    <span className="font-mono-num text-[#e2be73]">{b.cost}G</span>
+                  </button>
+                );
+              })
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenResearch}
+                className="text-[11px] text-[#9ca3af] hover:text-[#e2be73] cursor-pointer truncate"
+              >
+                Unlock Market, Library &amp; Unique Sanctums in Tech Tree
               </button>
-            );
-          })}
+            )}
+          </div>
         </div>
 
         {isOccupied && (
-          <span className="hidden xl:block text-[11px] text-[#b8a98a] max-w-[125px]">
+          <span className="hidden 2xl:block text-[11px] text-[#b8a98a] max-w-[112px]">
             Move garrison off city hex to recruit.
           </span>
         )}
@@ -324,12 +694,47 @@ export function BottomPanel({
   };
 
   const renderOverview = () => {
+    if (selectedTile && selectedTileVisibility === 'unexplored') {
+      return (
+        <div className="flex items-center justify-between gap-3 sm:gap-5 w-full min-w-0">
+          <div className="min-w-0">
+            <h3 className="font-display text-xs sm:text-sm font-bold text-[#cbd5e1]">
+              Unexplored Mist
+            </h3>
+            <p className="text-[11px] sm:text-xs text-[#9ca3af] mt-0.5">
+              Move units or expand cities to scout this shrouded region.
+            </p>
+          </div>
+          <div className="hidden md:flex items-center gap-2 overflow-hidden">
+            <span className="font-display text-[11px] text-[#b8a98a] shrink-0">Strongholds:</span>
+            {ownedCities.slice(0, 4).map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => onSelectCity(c)}
+                className="px-2.5 py-1.5 rounded-xs border border-[#594726] bg-[#141820] text-xs text-[#e8e1d1] hover:border-[#e2be73] transition-colors cursor-pointer whitespace-nowrap truncate max-w-[140px]"
+              >
+                {c.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
     const terrainLabel = selectedTile
       ? selectedTile.hasBridge
         ? 'Stone Bridge'
         : selectedTile.terrain.charAt(0).toUpperCase() + selectedTile.terrain.slice(1)
       : 'War Map';
     const defBonus = selectedTile ? getTerrainDefenseBonus(selectedTile.terrain) : 0;
+    const improvementInfo = selectedTile?.improvement
+      ? selectedTile.improvement === 'farm'
+        ? 'Farm (+3 Food, +1 Gold)'
+        : selectedTile.improvement === 'mine'
+        ? 'Mine (+4 Gold)'
+        : 'Mana Shrine (+3 Science, +1 Gold)'
+      : null;
 
     return (
       <div className="flex items-center justify-between gap-3 sm:gap-5 w-full min-w-0">
@@ -341,7 +746,8 @@ export function BottomPanel({
                   {selectedCity.name}
                 </h3>
                 <span className="text-[11px] sm:text-xs text-[#b0a48e]">
-                  · {selectedCity.owner ? FACTIONS[selectedCity.owner].name : 'Neutral Fortress'}
+                  · Pop {selectedCity.population ?? 1} ·{' '}
+                  {selectedCity.owner ? FACTIONS[selectedCity.owner].name : 'Neutral Fortress'}
                 </span>
               </div>
               <p className="text-[11px] sm:text-xs text-[#9ca3af] font-mono-num mt-0.5 sm:mt-1">
@@ -350,9 +756,24 @@ export function BottomPanel({
             </>
           ) : (
             <>
-              <h3 className="font-display text-xs sm:text-sm font-bold text-[#f3ecdd]">
-                {terrainLabel}
-              </h3>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-display text-xs sm:text-sm font-bold text-[#f3ecdd]">
+                  {terrainLabel}
+                </h3>
+                {improvementInfo && (
+                  <span className="text-[11px] sm:text-xs font-medium text-[#6ee7b7]">
+                    · {improvementInfo}
+                  </span>
+                )}
+                {selectedTile?.owner && (
+                  <span
+                    className="text-[11px] sm:text-xs font-medium"
+                    style={{ color: FACTIONS[selectedTile.owner].colorGlow }}
+                  >
+                    · {FACTIONS[selectedTile.owner].name} Territory
+                  </span>
+                )}
+              </div>
               <p className="text-[11px] sm:text-xs text-[#9ca3af] mt-0.5">
                 {selectedTile ? (
                   <>
@@ -393,7 +814,7 @@ export function BottomPanel({
   };
 
   return (
-    <footer className="relative min-h-[76px] md:h-[88px] w-full shrink-0 iron-panel border-x-0 border-b-0 border-t-2 border-t-[#785e30] px-2.5 py-2 md:py-0 md:px-5 flex items-center justify-between gap-2 md:gap-4 z-20 select-none">
+    <footer className="relative min-h-[76px] md:min-h-[96px] w-full shrink-0 iron-panel border-x-0 border-b-0 border-t-2 border-t-[#785e30] px-2.5 py-2 md:py-1.5 md:px-5 flex items-center justify-between gap-2 md:gap-4 z-20 select-none">
       {/* Subtle bronze filigree top hairline */}
       <div className="pointer-events-none absolute inset-x-0 top-0.5 h-px bg-gradient-to-r from-transparent via-[#e2be73]/45 to-transparent" />
 

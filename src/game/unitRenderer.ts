@@ -1,6 +1,6 @@
 import { ERA_ROMAN, FACTIONS, getEffectiveBlueprint } from './factions';
 import { HEX_WIDTH } from './hexMath';
-import { getSpriteDimensions, getUnitSprite } from './spriteLoader';
+import { getSpriteDimensions, getUnitSprite, isSpriteReady } from './spriteLoader';
 import { Era, FactionId, UnitBlueprint, UnitInstance } from './types';
 
 /**
@@ -19,7 +19,7 @@ export function drawUnitToken(
   isPortrait = false
 ) {
   const faction = FACTIONS[unit.factionId];
-  const bp = getEffectiveBlueprint(unit.factionId, era, unit.slot === 'primary' ? 0 : 1);
+  const bp = getEffectiveBlueprint(unit.factionId, era, unit.slot);
 
   ctx.save();
   ctx.translate(x, y);
@@ -43,16 +43,16 @@ export function drawUnitToken(
   ctx.save();
   ctx.translate(0, 12);
   const discGrad = ctx.createRadialGradient(-4, -2, 2, 0, 0, 19);
-  discGrad.addColorStop(0, '#46505e');
-  discGrad.addColorStop(0.65, '#1d232d');
+  discGrad.addColorStop(0, bp.isUnique ? '#6b5630' : '#46505e');
+  discGrad.addColorStop(0.65, bp.isUnique ? '#2e2414' : '#1d232d');
   discGrad.addColorStop(1, '#090b10');
   ctx.fillStyle = discGrad;
   ctx.beginPath();
   ctx.ellipse(0, 0, 18.5, 7.6, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.strokeStyle = isSelected ? '#f5d78e' : faction.color;
-  ctx.lineWidth = isSelected ? 2.2 : 1.5;
+  ctx.strokeStyle = isSelected ? '#f5d78e' : bp.isUnique ? '#f5d78e' : faction.color;
+  ctx.lineWidth = isSelected ? 2.2 : bp.isUnique ? 1.9 : 1.5;
   ctx.stroke();
 
   ctx.strokeStyle = 'rgba(255,255,255,0.16)';
@@ -65,24 +65,26 @@ export function drawUnitToken(
   // 3. Faction Rim Backlight Aura
   ctx.save();
   ctx.translate(0, bob);
-  const aura = ctx.createRadialGradient(0, -7, 3, 0, -7, 29);
-  aura.addColorStop(0, faction.colorSoft);
+  const aura = ctx.createRadialGradient(0, -7, 3, 0, -7, bp.isUnique ? 34 : 29);
+  aura.addColorStop(0, bp.isUnique ? 'rgba(245, 215, 142, 0.36)' : faction.colorSoft);
   aura.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = aura;
   ctx.beginPath();
-  ctx.arc(0, -7, 29, 0, Math.PI * 2);
+  ctx.arc(0, -7, bp.isUnique ? 34 : 29, 0, Math.PI * 2);
   ctx.fill();
 
   // 4. Individual PNG Sprite OR Multi-Layered Illustrated Miniature
   const externalSprite = unit.isMinion
-    ? null
+    ? getUnitSprite(unit.factionId, 1, 'melee', false)
     : getUnitSprite(unit.factionId, era, unit.slot, bp.isRanged);
 
   let spriteDrawH = 0;
-  if (externalSprite) {
+  let drewSprite = false;
+  if (isSpriteReady(externalSprite)) {
     const { width: natW, height: natH } = getSpriteDimensions(externalSprite);
-    const maxW = HEX_WIDTH * 0.75; // ~75% of hex width
-    const maxH = 64;
+    const scaleBoost = bp.isUnique ? 1.1 : 1.0;
+    const maxW = HEX_WIDTH * 0.75 * scaleBoost;
+    const maxH = 64 * scaleBoost;
     const aspect = natW / Math.max(1, natH);
     let drawW = maxW;
     let drawH = drawW / Math.max(0.1, aspect);
@@ -90,11 +92,21 @@ export function drawUnitToken(
       drawH = maxH;
       drawW = drawH * aspect;
     }
-    spriteDrawH = drawH;
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(externalSprite, -drawW / 2, 12 - drawH, drawW, drawH);
-  } else {
+    try {
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(externalSprite, -drawW / 2, 12 - drawH, drawW, drawH);
+      ctx.restore();
+      spriteDrawH = drawH;
+      drewSprite = true;
+    } catch {
+      ctx.restore();
+      spriteDrawH = 0;
+      drewSprite = false;
+    }
+  }
+  if (!drewSprite) {
     drawMiniatureArtwork(
       ctx,
       unit.factionId,
@@ -166,19 +178,65 @@ export function drawUnitToken(
     ctx.fillStyle = 'rgba(255,255,255,0.22)';
     ctx.fillRect(bx, by, barW * hpRatio, 1.4);
 
-    // 8. Era Roman Crest on Baseplate Left
-    ctx.fillStyle = '#0f141c';
-    ctx.strokeStyle = '#8b7039';
+    // 8. Era Roman Crest (or Star for Unique Champions) on Baseplate Left
+    ctx.fillStyle = bp.isUnique ? '#2b200e' : '#0f141c';
+    ctx.strokeStyle = bp.isUnique ? '#f5d78e' : '#8b7039';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.arc(-16.5, 10, 5.6, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = '#f0dec0';
+    ctx.fillStyle = bp.isUnique ? '#fef08a' : '#f0dec0';
     ctx.font = 'bold 6.5px "Cinzel", serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(unit.isMinion ? 'M' : ERA_ROMAN[era], -16.5, 10.5);
+    const crestLabel = unit.isMinion
+      ? 'M'
+      : bp.isUnique
+      ? '★'
+      : unit.slot === 'settler'
+      ? 'S'
+      : unit.slot === 'builder'
+      ? 'B'
+      : ERA_ROMAN[era];
+    ctx.fillText(crestLabel, -16.5, 10.5);
+
+    // 9. Builder Remaining Charges Badge (e.g. 3/3) above active/selected Builder
+    if (unit.slot === 'builder' && unit.chargesLeft !== undefined) {
+      const chargeText = `${unit.chargesLeft}/3`;
+      const pillW = 24;
+      const pillH = 11.5;
+      const px = -pillW / 2;
+      const py = by - pillH - 3.5;
+      ctx.save();
+      ctx.fillStyle = isSelected ? '#271e0f' : 'rgba(12, 16, 23, 0.92)';
+      ctx.strokeStyle = isSelected ? '#f5d78e' : '#c59b49';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(px, py, pillW, pillH, 2.5);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#f5d78e';
+      ctx.font = '700 8px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(chargeText, 0, py + pillH / 2 + 0.4);
+      ctx.restore();
+    }
+
+    // 10. Rooted Vine Snare Indicator around baseplate
+    if (unit.rooted) {
+      ctx.save();
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.ellipse(0, 12, 21.5, 9.2, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
   }
 
   ctx.restore();
@@ -199,6 +257,15 @@ function drawMiniatureArtwork(
 
   if (isMinion) {
     drawSkeletonWarrior(ctx, primary, glow, true);
+    return;
+  }
+
+  if (bp.silhouette === 'civilian_settler') {
+    drawSettlerWagon(ctx, primary, glow);
+    return;
+  }
+  if (bp.silhouette === 'civilian_builder') {
+    drawBuilderArtisan(ctx, primary, glow);
     return;
   }
 
@@ -1836,6 +1903,165 @@ function drawDragonModel(
   ctx.arc(0, -17, 2.4 + tier * 0.35, 0, Math.PI * 2);
   ctx.fill();
 }
+
+/* ============================================================================
+ * CIVILIAN UNITS: SETTLER & BUILDER (All Factions)
+ * ========================================================================== */
+
+function drawSettlerWagon(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.3;
+
+  // Pioneer banner pole at rear
+  ctx.strokeStyle = '#78350f';
+  ctx.lineWidth = 2.1;
+  ctx.beginPath();
+  ctx.moveTo(-12, 6);
+  ctx.lineTo(-12, -26);
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.moveTo(-12, -25);
+  ctx.lineTo(-2, -21);
+  ctx.lineTo(-12, -17);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Wagon timber bed
+  ctx.fillStyle = '#6b4423';
+  ctx.fillRect(-13, 0, 23, 7);
+  ctx.strokeRect(-13, 0, 23, 7);
+
+  // Arched canvas wagon canopy
+  const canvasGrad = ctx.createLinearGradient(0, -17, 0, 1);
+  canvasGrad.addColorStop(0, '#f5f0e1');
+  canvasGrad.addColorStop(1, '#cbbba0');
+  ctx.fillStyle = canvasGrad;
+  ctx.beginPath();
+  ctx.moveTo(-13, 0);
+  ctx.quadraticCurveTo(-13, -17, -1, -17);
+  ctx.quadraticCurveTo(10, -17, 10, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Faction trim ribbon over canopy
+  ctx.strokeStyle = primary;
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(-1, -16.5);
+  ctx.lineTo(-1, 0);
+  ctx.stroke();
+
+  // Spoked wagon wheels
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.2;
+  for (const wx of [-8, 5]) {
+    ctx.fillStyle = '#452a14';
+    ctx.beginPath();
+    ctx.arc(wx, 8, 4.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#d6b472';
+    ctx.beginPath();
+    ctx.arc(wx, 8, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Pioneer guide at front with lantern
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.roundRect(10, -7, 7, 15, 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#eab676';
+  ctx.beginPath();
+  ctx.arc(13.5, -11, 3.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Wide pioneer hat
+  ctx.fillStyle = '#5c3a1d';
+  ctx.beginPath();
+  ctx.ellipse(13.5, -13.5, 5.5, 1.8, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Warm lantern glow
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(18, -3, 2.4, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawBuilderArtisan(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.3;
+
+  // Blueprint & tool pack on back
+  ctx.fillStyle = '#78502b';
+  ctx.fillRect(-11, -10, 8, 13);
+  ctx.strokeRect(-11, -10, 8, 13);
+
+  // Rolled parchment scroll sticking out of pack
+  ctx.fillStyle = '#fef3c7';
+  ctx.fillRect(-10, -15, 4, 6);
+  ctx.strokeRect(-10, -15, 4, 6);
+
+  // Artisan tunic + leather work apron
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.roundRect(-6, -9, 13, 19, 3);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#854d0e';
+  ctx.fillRect(-4, -5, 9, 14);
+  ctx.strokeRect(-4, -5, 9, 14);
+
+  // Head + brass-rimmed builder helm
+  ctx.fillStyle = '#e5b887';
+  ctx.beginPath();
+  ctx.arc(0.5, -14, 4.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#d97706';
+  ctx.beginPath();
+  ctx.arc(0.5, -15.5, 5, Math.PI, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Brass goggles glint
+  ctx.fillStyle = glow;
+  ctx.fillRect(-2.5, -15, 2.3, 1.8);
+  ctx.fillRect(1.2, -15, 2.3, 1.8);
+
+  // Heavy Master-Hammer held high
+  ctx.strokeStyle = '#5c3a1d';
+  ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  ctx.moveTo(6, 5);
+  ctx.lineTo(14, -17);
+  ctx.stroke();
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.2;
+  ctx.save();
+  ctx.translate(14, -18);
+  ctx.rotate(0.35);
+  ctx.fillRect(-5.5, -3.5, 11, 6.5);
+  ctx.strokeRect(-5.5, -3.5, 11, 6.5);
+  ctx.restore();
+}
+
 
 function drawPrimordialAvatar(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
   drawDragonModel(ctx, primary, glow, 4, '#fef08a');

@@ -1,4 +1,5 @@
-import { Era, FactionDef, FactionId, UnitBlueprint } from './types';
+import { FACTION_UNIQUE_UNITS, getResolvedTechNode } from '../data/techTreeData';
+import { CityBuildingId, Era, FactionDef, FactionId, UnitBlueprint, UnitSlot } from './types';
 
 export const ERA_NAMES: Record<Era, string> = {
   1: 'Age of Iron',
@@ -16,83 +17,76 @@ export const ERA_ROMAN: Record<Era, string> = {
   5: 'V',
 };
 
-export const ERA_ADVANCE_COST: Record<Era, { science: number; gold: number } | null> = {
-  1: { science: 45, gold: 90 },
-  2: { science: 80, gold: 150 },
-  3: { science: 130, gold: 240 },
-  4: { science: 200, gold: 360 },
-  5: null,
-};
+interface UnitSpec {
+  slot?: UnitSlot;
+  name: string;
+  roleLabel: string;
+  isRanged: boolean;
+  range: number;
+  move: number;
+  hpMod?: number;
+  atkMod?: number;
+  defMod?: number;
+  costMod?: number;
+  attackVisual: UnitBlueprint['attackVisual'];
+  silhouette: string;
+  flying?: boolean;
+  flankBonus?: number;
+  siegeBonus?: number;
+}
 
-function makeEraPair(
-  era: Era,
-  p: {
-    name: string;
-    roleLabel: string;
-    isRanged: boolean;
-    range: number;
-    move: number;
-    hpMod?: number;
-    atkMod?: number;
-    defMod?: number;
-    costMod?: number;
-    attackVisual: UnitBlueprint['attackVisual'];
-    silhouette: string;
-    flying?: boolean;
-  },
-  s: {
-    name: string;
-    roleLabel: string;
-    isRanged: boolean;
-    range: number;
-    move: number;
-    hpMod?: number;
-    atkMod?: number;
-    defMod?: number;
-    costMod?: number;
-    attackVisual: UnitBlueprint['attackVisual'];
-    silhouette: string;
-    flying?: boolean;
-  }
-): [UnitBlueprint, UnitBlueprint] {
+function makeUnit(era: Era, defaultSlot: UnitSlot, spec: UnitSpec): UnitBlueprint {
   const baseHp = 85 + (era - 1) * 42;
   const baseAtk = 26 + (era - 1) * 14;
   const baseDef = 10 + (era - 1) * 7;
   const baseCost = 45 + (era - 1) * 28;
+  const slot = spec.slot ?? defaultSlot;
 
-  const primary: UnitBlueprint = {
-    slot: 'primary',
-    name: p.name,
-    roleLabel: p.roleLabel,
-    isRanged: p.isRanged,
-    maxHp: Math.round(baseHp * (p.hpMod ?? 1.1)),
-    attack: Math.round(baseAtk * (p.atkMod ?? 1.0)),
-    defense: Math.round(baseDef * (p.defMod ?? 1.15)),
-    range: p.range,
-    move: p.move,
-    cost: Math.round(baseCost * (p.costMod ?? 1.0)),
-    attackVisual: p.attackVisual,
-    silhouette: p.silhouette,
-    flying: p.flying,
+  const defaultHpMod = slot === 'ranged' ? 0.88 : slot === 'siege' ? 1.05 : 1.1;
+  const defaultAtkMod = slot === 'ranged' || slot === 'cavalry' ? 1.12 : slot === 'siege' ? 1.2 : 1.0;
+  const defaultDefMod = slot === 'ranged' ? 0.85 : slot === 'siege' ? 0.8 : slot === 'cavalry' ? 1.0 : 1.15;
+  const defaultCostMod = slot === 'ranged' ? 1.1 : slot === 'cavalry' ? 1.25 : slot === 'siege' ? 1.35 : 1.0;
+
+  return {
+    slot,
+    name: spec.name,
+    roleLabel: spec.roleLabel,
+    isRanged: spec.isRanged,
+    maxHp: Math.round(baseHp * (spec.hpMod ?? defaultHpMod)),
+    attack: Math.round(baseAtk * (spec.atkMod ?? defaultAtkMod)),
+    defense: Math.round(baseDef * (spec.defMod ?? defaultDefMod)),
+    range: spec.range,
+    move: spec.move,
+    cost: Math.round(baseCost * (spec.costMod ?? defaultCostMod)),
+    attackVisual: spec.attackVisual,
+    silhouette: spec.silhouette,
+    flying: spec.flying,
+    flankBonus: spec.flankBonus,
+    siegeBonus: spec.siegeBonus,
   };
+}
 
-  const secondary: UnitBlueprint = {
-    slot: 'secondary',
-    name: s.name,
-    roleLabel: s.roleLabel,
-    isRanged: s.isRanged,
-    maxHp: Math.round(baseHp * (s.hpMod ?? 0.88)),
-    attack: Math.round(baseAtk * (s.atkMod ?? 1.12)),
-    defense: Math.round(baseDef * (s.defMod ?? 0.85)),
-    range: s.range,
-    move: s.move,
-    cost: Math.round(baseCost * (s.costMod ?? 1.1)),
-    attackVisual: s.attackVisual,
-    silhouette: s.silhouette,
-    flying: s.flying,
-  };
+function makeEraPair(era: Era, p: UnitSpec, s: UnitSpec): UnitBlueprint[] {
+  const pSlot: UnitSlot = p.slot ?? (p.isRanged ? 'ranged' : 'melee');
+  let sSlot: UnitSlot = s.slot ?? (s.isRanged ? 'ranged' : 'melee');
+  if (sSlot === pSlot) {
+    sSlot = pSlot === 'ranged' ? 'siege' : 'cavalry';
+  }
+  return [makeUnit(era, pSlot, p), makeUnit(era, sSlot, s)];
+}
 
-  return [primary, secondary];
+function makeEra1Roster(
+  melee: UnitSpec,
+  ranged: UnitSpec,
+  cavalry: UnitSpec,
+  siege: UnitSpec
+): UnitBlueprint[] {
+  return [
+    makeUnit(1, 'melee', { ...melee, slot: 'melee' }),
+    makeUnit(1, 'ranged', { ...ranged, slot: 'ranged' }),
+    makeUnit(1, 'cavalry', { ...cavalry, slot: 'cavalry' }),
+    makeUnit(1, 'siege', { ...siege, slot: 'siege' }),
+  ];
 }
 
 export const FACTIONS: Record<FactionId, FactionDef> = {
@@ -106,8 +100,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     traitTitle: 'Imperial Treasury',
     traitDescription: '+15% Gold income from all cities.',
     units: {
-      1: makeEraPair(
-        1,
+      1: makeEra1Roster(
         {
           name: 'Iron Swordsman',
           roleLabel: 'Heavy Infantry',
@@ -125,6 +118,34 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           move: 2,
           attackVisual: 'arrow',
           silhouette: 'terran_bow',
+        },
+        {
+          name: 'Royal Lancer',
+          roleLabel: 'Flanking Cavalry',
+          isRanged: false,
+          range: 1,
+          move: 4,
+          hpMod: 1.14,
+          atkMod: 1.12,
+          defMod: 1.0,
+          costMod: 1.25,
+          flankBonus: 1.35,
+          attackVisual: 'sword',
+          silhouette: 'terran_sword',
+        },
+        {
+          name: 'Fire Catapult',
+          roleLabel: 'Siege Engine',
+          isRanged: true,
+          range: 3,
+          move: 1,
+          hpMod: 1.05,
+          atkMod: 1.18,
+          defMod: 0.78,
+          costMod: 1.35,
+          siegeBonus: 1.65,
+          attackVisual: 'cannon',
+          silhouette: 'terran_cannon',
         }
       ),
       2: makeEraPair(
@@ -238,7 +259,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
 
   sylvan: {
     id: 'sylvan',
-    name: 'Sylvan Highborn',
+    name: 'Sylvan Pact',
     subtitle: 'Pure Arcane & Nature',
     color: '#10b981',
     colorSoft: 'rgba(16, 185, 129, 0.22)',
@@ -246,8 +267,19 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     traitTitle: 'Canopy Mastery',
     traitDescription: 'No Forest movement penalty; +20% Ranged attack.',
     units: {
-      1: makeEraPair(
-        1,
+      1: makeEra1Roster(
+        {
+          name: 'Sylvan Bladedancer',
+          roleLabel: 'Twin-Blade Guard',
+          isRanged: false,
+          range: 1,
+          move: 2,
+          hpMod: 1.15,
+          defMod: 1.15,
+          atkMod: 1.08,
+          attackVisual: 'sword',
+          silhouette: 'sylvan_treant',
+        },
         {
           name: 'Sylvan Ranger',
           roleLabel: 'Forest Archer',
@@ -260,15 +292,31 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           silhouette: 'sylvan_ranger',
         },
         {
-          name: 'Ancient Treant',
-          roleLabel: 'Grove Warden',
+          name: 'Stag Lancer',
+          roleLabel: 'Flanking Cavalry',
           isRanged: false,
           range: 1,
-          move: 2,
-          hpMod: 1.35,
-          defMod: 1.35,
-          atkMod: 1.0,
+          move: 4,
+          hpMod: 1.1,
+          atkMod: 1.12,
+          defMod: 0.98,
+          costMod: 1.25,
+          flankBonus: 1.35,
           attackVisual: 'sword',
+          silhouette: 'sylvan_spellblade',
+        },
+        {
+          name: 'Ancient Treant',
+          roleLabel: 'Siege Warden',
+          isRanged: true,
+          range: 3,
+          move: 1,
+          hpMod: 1.24,
+          atkMod: 1.12,
+          defMod: 1.1,
+          costMod: 1.38,
+          siegeBonus: 1.65,
+          attackVisual: 'cannon',
           silhouette: 'sylvan_treant',
         }
       ),
@@ -390,8 +438,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     traitTitle: 'Rapid Swarm',
     traitDescription: 'Units heal +15 HP at turn start and cost 20% less.',
     units: {
-      1: makeEraPair(
-        1,
+      1: makeEra1Roster(
         {
           name: 'Claw Ravager',
           roleLabel: 'Swarm Stalker',
@@ -413,6 +460,34 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           atkMod: 1.05,
           attackVisual: 'acid',
           silhouette: 'hive_spitter',
+        },
+        {
+          name: 'Chitin Scorpion',
+          roleLabel: 'Flanking Cavalry',
+          isRanged: false,
+          range: 1,
+          move: 4,
+          hpMod: 1.12,
+          atkMod: 1.15,
+          defMod: 0.96,
+          costMod: 1.24,
+          flankBonus: 1.35,
+          attackVisual: 'acid',
+          silhouette: 'hive_beetle',
+        },
+        {
+          name: 'Bio-Cannon Beast',
+          roleLabel: 'Siege Organism',
+          isRanged: true,
+          range: 3,
+          move: 1,
+          hpMod: 1.1,
+          atkMod: 1.2,
+          defMod: 0.86,
+          costMod: 1.35,
+          siegeBonus: 1.65,
+          attackVisual: 'acid',
+          silhouette: 'hive_mortar',
         }
       ),
       2: makeEraPair(
@@ -532,8 +607,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     traitTitle: 'Mountain Bastion',
     traitDescription: '+25% Defense; traverse Mountains without penalty.',
     units: {
-      1: makeEraPair(
-        1,
+      1: makeEra1Roster(
         {
           name: 'Ironbreaker Shield',
           roleLabel: 'Bulwark Guard',
@@ -555,6 +629,34 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           atkMod: 1.05,
           attackVisual: 'arrow',
           silhouette: 'dwarf_axethrower',
+        },
+        {
+          name: 'Boar Rider',
+          roleLabel: 'Flanking Cavalry',
+          isRanged: false,
+          range: 1,
+          move: 4,
+          hpMod: 1.2,
+          atkMod: 1.1,
+          defMod: 1.18,
+          costMod: 1.28,
+          flankBonus: 1.35,
+          attackVisual: 'sword',
+          silhouette: 'dwarf_runeplate',
+        },
+        {
+          name: 'Rune Cannon',
+          roleLabel: 'Siege Artillery',
+          isRanged: true,
+          range: 3,
+          move: 1,
+          hpMod: 1.08,
+          atkMod: 1.22,
+          defMod: 0.9,
+          costMod: 1.38,
+          siegeBonus: 1.65,
+          attackVisual: 'cannon',
+          silhouette: 'dwarf_mortar',
         }
       ),
       2: makeEraPair(
@@ -667,7 +769,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
 
   necropolis: {
     id: 'necropolis',
-    name: 'The Necropolis',
+    name: 'Dread Legion',
     subtitle: 'Dark Necromancy',
     color: '#14b8a6',
     colorSoft: 'rgba(20, 184, 166, 0.22)',
@@ -675,8 +777,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     traitTitle: 'Soul Harvest',
     traitDescription: 'Killing an enemy unit raises an Undead Minion on that hex.',
     units: {
-      1: makeEraPair(
-        1,
+      1: makeEra1Roster(
         {
           name: 'Skeleton Legion',
           roleLabel: 'Risen Phalanx',
@@ -690,15 +791,43 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           silhouette: 'necro_skeleton',
         },
         {
-          name: 'Armored Ghoul',
-          roleLabel: 'Flesh Ripper',
+          name: 'Dread Acolyte',
+          roleLabel: 'Soul Caster',
+          isRanged: true,
+          range: 2,
+          move: 2,
+          hpMod: 0.9,
+          atkMod: 1.12,
+          attackVisual: 'necrotic',
+          silhouette: 'necro_banshee',
+        },
+        {
+          name: 'Dread Knight',
+          roleLabel: 'Flanking Cavalry',
           isRanged: false,
           range: 1,
-          move: 3,
-          hpMod: 1.1,
-          atkMod: 1.12,
-          attackVisual: 'sword',
-          silhouette: 'necro_ghoul',
+          move: 4,
+          hpMod: 1.12,
+          atkMod: 1.14,
+          defMod: 1.0,
+          costMod: 1.25,
+          flankBonus: 1.35,
+          attackVisual: 'necrotic',
+          silhouette: 'necro_rider',
+        },
+        {
+          name: 'Bone Ballista',
+          roleLabel: 'Siege Engine',
+          isRanged: true,
+          range: 3,
+          move: 1,
+          hpMod: 0.96,
+          atkMod: 1.2,
+          defMod: 0.78,
+          costMod: 1.32,
+          siegeBonus: 1.65,
+          attackVisual: 'necrotic',
+          silhouette: 'necro_hearse',
         }
       ),
       2: makeEraPair(
@@ -812,7 +941,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
 
   draconic: {
     id: 'draconic',
-    name: 'Draconic Ascendancy',
+    name: 'Ember Dominion',
     subtitle: 'Divine Bloodline',
     color: '#ef4444',
     colorSoft: 'rgba(239, 68, 68, 0.22)',
@@ -820,8 +949,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     traitTitle: 'Apex Bloodline',
     traitDescription: 'Units cost +40% Gold, gain +50% HP/Attack, ignore terrain Era 3+.',
     units: {
-      1: makeEraPair(
-        1,
+      1: makeEra1Roster(
         {
           name: 'Dragonborn Vanguard',
           roleLabel: 'Scaled Phalanx',
@@ -834,16 +962,43 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           silhouette: 'drake_vanguard',
         },
         {
-          name: 'Lesser Wyvern',
-          roleLabel: 'Winged Predator',
+          name: 'Ember Acolyte',
+          roleLabel: 'Flame Invoker',
           isRanged: true,
           range: 2,
-          move: 3,
-          hpMod: 1.0,
-          atkMod: 1.12,
+          move: 2,
+          hpMod: 0.94,
+          atkMod: 1.14,
           attackVisual: 'fire',
-          silhouette: 'drake_wyvern',
-          flying: true,
+          silhouette: 'drake_pyro',
+        },
+        {
+          name: 'Raptor Lancer',
+          roleLabel: 'Flanking Cavalry',
+          isRanged: false,
+          range: 1,
+          move: 4,
+          hpMod: 1.16,
+          atkMod: 1.15,
+          defMod: 1.05,
+          costMod: 1.28,
+          flankBonus: 1.35,
+          attackVisual: 'fire',
+          silhouette: 'drake_knight',
+        },
+        {
+          name: 'Siege Wyrm',
+          roleLabel: 'Flame Artillery',
+          isRanged: true,
+          range: 3,
+          move: 1,
+          hpMod: 1.14,
+          atkMod: 1.22,
+          defMod: 0.9,
+          costMod: 1.4,
+          siegeBonus: 1.65,
+          attackVisual: 'fire',
+          silhouette: 'drake_fire',
         }
       ),
       2: makeEraPair(
@@ -965,29 +1120,148 @@ export const FACTION_LIST: FactionDef[] = [
   FACTIONS.draconic,
 ];
 
-/**
- * Returns effective unit stats after applying faction passive modifiers.
- */
-export function getEffectiveBlueprint(factionId: FactionId, era: Era, slotIndex: 0 | 1): UnitBlueprint {
-  const raw = FACTIONS[factionId].units[era][slotIndex];
+export interface TechBonuses {
+  meleeAtkPct: number;
+  meleeDefBonus: number;
+  cavalryAtkPct: number;
+  cavalryMoveBonus: number;
+  allGroundMoveBonus: number;
+  rangedAtkPct: number;
+  rangedRangeBonus: number;
+  siegeAtkPct: number;
+  cityDefensePct: number;
+  cityMaxHpBonus: number;
+  goldPerTurnBonus: number;
+  sciencePerTurnBonus: number;
+  turnHealBonus: number;
+  canBuildBridges: boolean;
+  canEmbarkWater: boolean;
+  canTraverseMountains: boolean;
+  fastTerrain: boolean;
+  ignoreAllTerrain: boolean;
+  uniqueUnitUnlocked: boolean;
+  unlockedBuildings: CityBuildingId[];
+  unlockedRowEras: Record<1 | 2 | 3 | 4, number>;
+}
+
+export function computeTechBonuses(
+  factionId: FactionId,
+  researchedTechIds: string[] = []
+): TechBonuses {
+  const out: TechBonuses = {
+    meleeAtkPct: 0,
+    meleeDefBonus: 0,
+    cavalryAtkPct: 0,
+    cavalryMoveBonus: 0,
+    allGroundMoveBonus: 0,
+    rangedAtkPct: 0,
+    rangedRangeBonus: 0,
+    siegeAtkPct: 0,
+    cityDefensePct: 0,
+    cityMaxHpBonus: 0,
+    goldPerTurnBonus: 0,
+    sciencePerTurnBonus: 0,
+    turnHealBonus: 0,
+    canBuildBridges: false,
+    canEmbarkWater: false,
+    canTraverseMountains: false,
+    fastTerrain: false,
+    ignoreAllTerrain: false,
+    uniqueUnitUnlocked: false,
+    unlockedBuildings: [],
+    unlockedRowEras: {
+      1: 1, // Melee starts unlocked in Era 1
+      2: 0, // Cavalry locked until Stirrups & Saddles
+      3: 1, // Ranged starts unlocked in Era 1
+      4: 0, // Siege locked until Timber Siegecraft
+    },
+  };
+
+  for (const tid of researchedTechIds) {
+    const node = getResolvedTechNode(tid, factionId);
+    if (!node) continue;
+    const ef = node.effect;
+    if (ef.meleeAtkPct) out.meleeAtkPct += ef.meleeAtkPct;
+    if (ef.meleeDefBonus) out.meleeDefBonus += ef.meleeDefBonus;
+    if (ef.cavalryAtkPct) out.cavalryAtkPct += ef.cavalryAtkPct;
+    if (ef.cavalryMoveBonus) out.cavalryMoveBonus += ef.cavalryMoveBonus;
+    if (ef.allGroundMoveBonus) out.allGroundMoveBonus += ef.allGroundMoveBonus;
+    if (ef.rangedAtkPct) out.rangedAtkPct += ef.rangedAtkPct;
+    if (ef.rangedRangeBonus) out.rangedRangeBonus += ef.rangedRangeBonus;
+    if (ef.siegeAtkPct) out.siegeAtkPct += ef.siegeAtkPct;
+    if (ef.cityDefensePct) out.cityDefensePct += ef.cityDefensePct;
+    if (ef.cityMaxHpBonus) out.cityMaxHpBonus += ef.cityMaxHpBonus;
+    if (ef.goldPerTurnBonus) out.goldPerTurnBonus += ef.goldPerTurnBonus;
+    if (ef.sciencePerTurnBonus) out.sciencePerTurnBonus += ef.sciencePerTurnBonus;
+    if (ef.turnHealBonus) out.turnHealBonus += ef.turnHealBonus;
+    if (ef.unlocksBridgeBuilding) out.canBuildBridges = true;
+    if (ef.unlocksWaterEmbarkation) out.canEmbarkWater = true;
+    if (ef.unlocksMountainTraversal) out.canTraverseMountains = true;
+    if (ef.fastTerrain) out.fastTerrain = true;
+    if (ef.ignoreAllTerrain) out.ignoreAllTerrain = true;
+    if (ef.unlocksUniqueUnit) out.uniqueUnitUnlocked = true;
+    if (ef.unlocksBuilding && !out.unlockedBuildings.includes(ef.unlocksBuilding)) {
+      out.unlockedBuildings.push(ef.unlocksBuilding);
+    }
+    if (ef.unlocksEraUnit && (node.row === 1 || node.row === 2 || node.row === 3 || node.row === 4)) {
+      out.unlockedRowEras[node.row] = Math.max(out.unlockedRowEras[node.row], ef.unlocksEraUnit);
+    }
+  }
+
+  return out;
+}
+
+function applyFactionPassiveModifiers(
+  factionId: FactionId,
+  raw: UnitBlueprint,
+  researchedTechIds?: string[]
+): UnitBlueprint {
   let maxHp = raw.maxHp;
   let attack = raw.attack;
   let defense = raw.defense;
+  let range = raw.range;
+  let move = raw.move;
   let cost = raw.cost;
 
-  if (factionId === 'sylvan' && raw.isRanged) {
-    attack = Math.round(attack * 1.2);
+  if (!raw.isUnique) {
+    if (factionId === 'sylvan' && raw.isRanged) {
+      attack = Math.round(attack * 1.2);
+    }
+    if (factionId === 'devourer') {
+      cost = Math.round(cost * 0.8);
+    }
+    if (factionId === 'ironforge') {
+      defense = Math.round(defense * 1.25);
+    }
+    if (factionId === 'draconic') {
+      cost = Math.round(cost * 1.4);
+      maxHp = Math.round(maxHp * 1.5);
+      attack = Math.round(attack * 1.5);
+    }
   }
-  if (factionId === 'devourer') {
-    cost = Math.round(cost * 0.8);
-  }
-  if (factionId === 'ironforge') {
-    defense = Math.round(defense * 1.25);
-  }
-  if (factionId === 'draconic') {
-    cost = Math.round(cost * 1.4);
-    maxHp = Math.round(maxHp * 1.5);
-    attack = Math.round(attack * 1.5);
+
+  if (researchedTechIds && researchedTechIds.length > 0) {
+    const bonuses = computeTechBonuses(factionId, researchedTechIds);
+    if (raw.slot === 'melee') {
+      attack = Math.round(attack * (1 + bonuses.meleeAtkPct / 100));
+      defense += bonuses.meleeDefBonus;
+    } else if (raw.slot === 'cavalry') {
+      attack = Math.round(attack * (1 + bonuses.cavalryAtkPct / 100));
+      move += bonuses.cavalryMoveBonus;
+    } else if (raw.slot === 'ranged') {
+      attack = Math.round(attack * (1 + bonuses.rangedAtkPct / 100));
+      range += bonuses.rangedRangeBonus;
+    } else if (raw.slot === 'siege') {
+      attack = Math.round(attack * (1 + bonuses.siegeAtkPct / 100));
+    } else if (raw.slot === 'unique') {
+      const atkPct = raw.isRanged ? bonuses.rangedAtkPct : bonuses.meleeAtkPct;
+      attack = Math.round(attack * (1 + atkPct / 100));
+      defense += Math.round(bonuses.meleeDefBonus * 0.75);
+    }
+
+    if (!raw.flying) {
+      move += bonuses.allGroundMoveBonus;
+    }
   }
 
   return {
@@ -995,6 +1269,87 @@ export function getEffectiveBlueprint(factionId: FactionId, era: Era, slotIndex:
     maxHp,
     attack,
     defense,
+    range,
+    move,
     cost,
   };
+}
+
+/**
+ * Returns all effective recruitable unit blueprints for a faction & era.
+ */
+export function getEraBlueprints(
+  factionId: FactionId,
+  era: Era,
+  researchedTechIds?: string[]
+): UnitBlueprint[] {
+  return FACTIONS[factionId].units[era].map((raw) =>
+    applyFactionPassiveModifiers(factionId, raw, researchedTechIds)
+  );
+}
+
+export const CIVILIAN_BLUEPRINTS: Record<'settler' | 'builder', UnitBlueprint> = {
+  settler: {
+    slot: 'settler',
+    name: 'Settler',
+    roleLabel: 'City Founder',
+    isRanged: false,
+    isCivilian: true,
+    maxHp: 50,
+    attack: 0,
+    defense: 4,
+    range: 0,
+    move: 2,
+    cost: 120,
+    attackVisual: 'sword',
+    silhouette: 'civilian_settler',
+  },
+  builder: {
+    slot: 'builder',
+    name: 'Builder',
+    roleLabel: 'Artisan (3 Charges)',
+    isRanged: false,
+    isCivilian: true,
+    maxCharges: 3,
+    maxHp: 55,
+    attack: 0,
+    defense: 5,
+    range: 0,
+    move: 2,
+    cost: 60,
+    attackVisual: 'sword',
+    silhouette: 'civilian_builder',
+  },
+};
+
+/**
+ * Returns effective unit stats after applying faction passive modifiers & researched tech bonuses.
+ */
+export function getEffectiveBlueprint(
+  factionId: FactionId,
+  era: Era,
+  slot: UnitSlot,
+  researchedTechIds?: string[]
+): UnitBlueprint {
+  if (slot === 'settler' || slot === 'builder') {
+    return CIVILIAN_BLUEPRINTS[slot];
+  }
+
+  if (slot === 'unique') {
+    return applyFactionPassiveModifiers(
+      factionId,
+      FACTION_UNIQUE_UNITS[factionId],
+      researchedTechIds
+    );
+  }
+
+  const roster = FACTIONS[factionId].units[era];
+  const exact = roster.find((u) => u.slot === slot);
+  const raw =
+    exact ??
+    (slot === 'cavalry' || slot === 'melee'
+      ? roster.find((u) => !u.isRanged) ?? roster[0]
+      : roster.find((u) => u.isRanged) ?? roster[roster.length - 1]);
+
+  return applyFactionPassiveModifiers(factionId, raw, researchedTechIds);
 }

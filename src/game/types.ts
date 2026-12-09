@@ -10,7 +10,31 @@ export type Era = 1 | 2 | 3 | 4 | 5;
 
 export type TerrainType = 'plains' | 'forest' | 'mountain' | 'water' | 'marsh' | 'city';
 
-export type UnitSlot = 'primary' | 'secondary';
+export type UnitSlot =
+  | 'melee'
+  | 'ranged'
+  | 'cavalry'
+  | 'siege'
+  | 'unique'
+  | 'settler'
+  | 'builder';
+
+export type TileImprovementType = 'farm' | 'mine' | 'mana_shrine';
+
+export type TechRow = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+
+export type CityBuildingId =
+  | 'market'
+  | 'library'
+  | 'bank'
+  | 'academy'
+  | 'grand_foundry'
+  | 'grand_citadel'
+  | 'deep_runeforge'
+  | 'spawning_hive'
+  | 'moonwell_sanctuary'
+  | 'soul_ossuary'
+  | 'magma_altar';
 
 export type AttackVisualType =
   | 'sword'
@@ -37,6 +61,20 @@ export interface UnitBlueprint {
   attackVisual: AttackVisualType;
   silhouette: string;
   flying?: boolean;
+  flankBonus?: number;
+  siegeBonus?: number;
+  isUnique?: boolean;
+  isCivilian?: boolean;
+  maxCharges?: number;
+  healAura?: number;
+  rangedResist?: number;
+  spawnsSwarm?: boolean;
+  activeAbility?: 'spawn_broodling';
+  abilityCooldown?: number;
+  armorPierce?: number;
+  rootsTarget?: boolean;
+  ignoresTerrain?: boolean;
+  aoeSplash?: number;
 }
 
 export interface FactionDef {
@@ -48,7 +86,7 @@ export interface FactionDef {
   colorGlow: string;
   traitTitle: string;
   traitDescription: string;
-  units: Record<Era, [UnitBlueprint, UnitBlueprint]>;
+  units: Record<Era, UnitBlueprint[]>;
 }
 
 export interface HexCoord {
@@ -65,7 +103,11 @@ export interface CityData {
   hp: number;
   maxHp: number;
   goldLevel: number;
-  scienceLevel: number;
+  defenseLevel: number;
+  population: number;
+  food: number;
+  foodNeeded: number;
+  building: CityBuildingId | null;
   isCapital: boolean;
 }
 
@@ -75,12 +117,16 @@ export interface HexTile {
   terrain: TerrainType;
   elevation: number;
   hasBridge?: boolean;
+  owner?: FactionId | null;
+  ownerCityId?: string | null;
+  improvement?: TileImprovementType | null;
   seed: number;
 }
 
 export interface UnitInstance {
   id: string;
   factionId: FactionId;
+  era?: Era;
   slot: UnitSlot;
   col: number;
   row: number;
@@ -95,6 +141,12 @@ export interface UnitInstance {
   kills: number;
   veterancy: number; // 0, 1, 2, 3
   isMinion?: boolean;
+  isCivilian?: boolean;
+  chargesLeft?: number;
+  isFortified?: boolean;
+  rooted?: boolean;
+  abilityCooldown?: number;
+  atkTrainingMult?: number;
 }
 
 export interface MoveAnim {
@@ -113,7 +165,10 @@ export interface FactionState {
   isEliminated: boolean;
   era: Era;
   gold: number;
-  science: number;
+  science: number; // Banked overflow science
+  activeTechId: string | null;
+  activeTechProgress: number;
+  researchedTechIds: string[];
   kills: number;
   citiesCaptured: number;
 }
@@ -148,6 +203,18 @@ export interface ImpactFlash {
   visual: AttackVisualType;
   elapsed: number;
   duration: number;
+}
+
+export type VisibilityState = 'unexplored' | 'explored' | 'visible';
+
+export type DiplomaticStatus = 'peace' | 'war';
+
+export interface DiplomacyRelation {
+  status: DiplomaticStatus;
+  discovered: boolean;
+  warStartTurn: number | null;
+  peaceSignedTurn: number | null;
+  openBorders: boolean;
 }
 
 export type GamePhase = 'FACTION_SELECT' | 'PLAYING' | 'VICTORY' | 'DEFEAT';

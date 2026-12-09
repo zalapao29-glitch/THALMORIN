@@ -5,6 +5,46 @@ import mountainTileUrl from '../assets/tiles/mountain.png';
 import waterTileUrl from '../assets/tiles/water.png';
 import swampTileUrl from '../assets/tiles/swamp.png';
 
+import cityTerranUrl from '../assets/sprites/city_terran.png';
+import cityDwarfUrl from '../assets/sprites/city_dwarf.png';
+import cityDevourerUrl from '../assets/sprites/city_devourer.png';
+import citySylvanUrl from '../assets/sprites/city_sylvan.png';
+import cityUndeadUrl from '../assets/sprites/city_undead.png';
+import cityDraconianUrl from '../assets/sprites/city_draconian.png';
+import cityNeutralUrl from '../assets/sprites/city_neutral.png';
+
+import terranMeleeUrl from '../assets/sprites/terran_era1_melee.png';
+import terranRangedUrl from '../assets/sprites/terran_era1_ranged.png';
+import terranCavalryUrl from '../assets/sprites/terran_era1_cavalry.png';
+import terranSiegeUrl from '../assets/sprites/terran_era1_siege.png';
+import dwarfMeleeUrl from '../assets/sprites/dwarf_era1_melee.png';
+import dwarfRangedUrl from '../assets/sprites/dwarf_era1_ranged.png';
+import dwarfCavalryUrl from '../assets/sprites/dwarf_era1_cavalry.png';
+import dwarfSiegeUrl from '../assets/sprites/dwarf_era1_siege.png';
+import devourerMeleeUrl from '../assets/sprites/devourer_era1_melee.png';
+import devourerRangedUrl from '../assets/sprites/devourer_era1_ranged.png';
+import devourerCavalryUrl from '../assets/sprites/devourer_era1_cavalry.png';
+import devourerSiegeUrl from '../assets/sprites/devourer_era1_siege.png';
+import sylvanMeleeUrl from '../assets/sprites/sylvan_era1_melee.png';
+import sylvanRangedUrl from '../assets/sprites/sylvan_era1_ranged.png.png';
+import sylvanCavalryUrl from '../assets/sprites/sylvan_era1_cavalry.png';
+import sylvanSiegeUrl from '../assets/sprites/sylvan_era1_siege.png';
+import undeadMeleeUrl from '../assets/sprites/undead_era1_melee.png';
+import undeadRangedUrl from '../assets/sprites/undead_era1_ranged.png';
+import undeadCavalryUrl from '../assets/sprites/undead_era1_cavalry.png';
+import undeadSiegeUrl from '../assets/sprites/undead_era1_siege.png';
+import draconianMeleeUrl from '../assets/sprites/draconian_era1_melee.png';
+import draconianRangedUrl from '../assets/sprites/draconian_era1_ranged.png';
+import draconianCavalryUrl from '../assets/sprites/draconian_era1_cavalry.png';
+import draconianSiegeUrl from '../assets/sprites/draconian_era1_siege.png';
+import terranUniqueUrl from '../assets/sprites/terran_unique.png';
+import dwarfUniqueUrl from '../assets/sprites/dwarf_unique.png';
+import devourerUniqueUrl from '../assets/sprites/devourer_unique.png';
+import sylvanUniqueUrl from '../assets/sprites/sylvan_unique.png';
+import undeadUniqueUrl from '../assets/sprites/undead_unique.png';
+import draconianUniqueUrl from '../assets/sprites/draconian_unique.png';
+import waterTextureFallbackUrl from '../assets/sprites/Gemini_Generated_Image_cx4paqcx4paqcx4p.jpeg';
+
 export type SpriteDrawable = HTMLImageElement | HTMLCanvasElement;
 
 type SpriteStatus = 'loading' | 'loaded' | 'missing';
@@ -26,6 +66,14 @@ export function onSpriteAssetsReady(listener: () => void): () => void {
 
 function notifyAssetsReady() {
   assetReadyListeners.forEach((fn) => fn());
+}
+
+export function isSpriteReady(drawable: SpriteDrawable | null | undefined): drawable is SpriteDrawable {
+  if (!drawable) return false;
+  if (drawable instanceof HTMLImageElement) {
+    return drawable.complete && drawable.naturalWidth > 0 && drawable.naturalHeight > 0;
+  }
+  return drawable.width > 0 && drawable.height > 0;
 }
 
 export function getSpriteDimensions(drawable: SpriteDrawable): { width: number; height: number } {
@@ -50,20 +98,71 @@ const TILE_ASSET_URLS: Record<Exclude<TerrainType, 'city'>, string> = {
   marsh: swampTileUrl,
 };
 
-// Vite static asset glob import for all individual sprite PNGs in src/assets/sprites/
+// Explicit static imports for all 30 uploaded city & Era 1 unit PNGs
+const STATIC_SPRITE_URLS: Record<string, string> = {
+  city_terran: cityTerranUrl,
+  city_dwarf: cityDwarfUrl,
+  city_devourer: cityDevourerUrl,
+  city_sylvan: citySylvanUrl,
+  city_undead: cityUndeadUrl,
+  city_draconian: cityDraconianUrl,
+  city_neutral: cityNeutralUrl,
+  terran_era1_melee: terranMeleeUrl,
+  terran_era1_ranged: terranRangedUrl,
+  terran_era1_cavalry: terranCavalryUrl,
+  terran_era1_siege: terranSiegeUrl,
+  dwarf_era1_melee: dwarfMeleeUrl,
+  dwarf_era1_ranged: dwarfRangedUrl,
+  dwarf_era1_cavalry: dwarfCavalryUrl,
+  dwarf_era1_siege: dwarfSiegeUrl,
+  devourer_era1_melee: devourerMeleeUrl,
+  devourer_era1_ranged: devourerRangedUrl,
+  devourer_era1_cavalry: devourerCavalryUrl,
+  devourer_era1_siege: devourerSiegeUrl,
+  sylvan_era1_melee: sylvanMeleeUrl,
+  sylvan_era1_ranged: sylvanRangedUrl,
+  sylvan_era1_cavalry: sylvanCavalryUrl,
+  sylvan_era1_siege: sylvanSiegeUrl,
+  undead_era1_melee: undeadMeleeUrl,
+  undead_era1_ranged: undeadRangedUrl,
+  undead_era1_cavalry: undeadCavalryUrl,
+  undead_era1_siege: undeadSiegeUrl,
+  draconian_era1_melee: draconianMeleeUrl,
+  draconian_era1_ranged: draconianRangedUrl,
+  draconian_era1_cavalry: draconianCavalryUrl,
+  draconian_era1_siege: draconianSiegeUrl,
+  terran_unique: terranUniqueUrl,
+  dwarf_unique: dwarfUniqueUrl,
+  devourer_unique: devourerUniqueUrl,
+  sylvan_unique: sylvanUniqueUrl,
+  undead_unique: undeadUniqueUrl,
+  draconian_unique: draconianUniqueUrl,
+};
+
+// Also discover any additional PNGs dropped into src/assets/sprites/ (e.g. cavalry/siege)
 const SPRITE_MODULE_URLS = import.meta.glob<string>('../assets/sprites/*.png', {
   eager: true,
   import: 'default',
 });
 
-const BUNDLED_SPRITE_URLS = new Map<string, string>();
+const BUNDLED_SPRITE_URLS = new Map<string, string>(Object.entries(STATIC_SPRITE_URLS));
 for (const [modulePath, assetUrl] of Object.entries(SPRITE_MODULE_URLS)) {
   const fileName = modulePath.split('/').pop();
   if (fileName) {
-    const key = fileName.replace(/\.png$/i, '');
+    const key = fileName.replace(/(\.png)+$/i, '');
     BUNDLED_SPRITE_URLS.set(key, assetUrl);
   }
 }
+
+const WATER_TEXTURE_MODULES = import.meta.glob<string>(
+  '../assets/sprites/*water_texture*.{png,jpg,jpeg,webp}',
+  {
+    eager: true,
+    import: 'default',
+  }
+);
+const WATER_TEXTURE_URL =
+  Object.values(WATER_TEXTURE_MODULES)[0] ?? waterTextureFallbackUrl;
 
 /**
  * If an RGB PNG (no alpha channel, e.g. city_devourer.png) has a solid white outer backdrop,
@@ -173,10 +272,16 @@ function stripOpaqueWhiteBorderIfNeeded(img: HTMLImageElement): SpriteDrawable {
 }
 
 function requestSprite(url: string, stripWhiteBg = false): SpriteDrawable | null {
-  if (typeof Image === 'undefined') return null;
+  if (typeof Image === 'undefined' || !url) return null;
   const existing = spriteCache.get(url);
   if (existing) {
-    return existing.status === 'loaded' ? existing.drawable : null;
+    if (existing.status === 'loaded') {
+      if (isSpriteReady(existing.drawable)) {
+        return existing.drawable;
+      }
+      existing.status = 'missing';
+    }
+    return null;
   }
 
   const img = new Image();
@@ -184,13 +289,23 @@ function requestSprite(url: string, stripWhiteBg = false): SpriteDrawable | null
   spriteCache.set(url, entry);
 
   const finalize = () => {
-    if (img.naturalWidth > 0) {
-      entry.drawable = stripWhiteBg ? stripOpaqueWhiteBorderIfNeeded(img) : img;
-      entry.status = 'loaded';
-      notifyAssetsReady();
-    } else {
-      entry.status = 'missing';
+    if (img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      let processed: SpriteDrawable = img;
+      if (stripWhiteBg) {
+        try {
+          processed = stripOpaqueWhiteBorderIfNeeded(img);
+        } catch {
+          processed = img;
+        }
+      }
+      if (isSpriteReady(processed)) {
+        entry.drawable = processed;
+        entry.status = 'loaded';
+        notifyAssetsReady();
+        return;
+      }
     }
+    entry.status = 'missing';
   };
 
   img.onload = finalize;
@@ -198,25 +313,47 @@ function requestSprite(url: string, stripWhiteBg = false): SpriteDrawable | null
     entry.status = 'missing';
   };
   img.src = url;
-  if (img.complete && img.naturalWidth > 0) {
-    finalize();
-    return entry.drawable;
+  if (img.complete) {
+    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+      finalize();
+      return entry.status === 'loaded' && isSpriteReady(entry.drawable) ? entry.drawable : null;
+    }
+    entry.status = 'missing';
+    return null;
   }
   return null;
 }
 
-// Preload all 5 custom isometric hex tile PNGs and all bundled sprite PNGs immediately
+// Preload all 5 custom isometric hex tile PNGs, water texture, and all bundled sprite PNGs immediately
 if (typeof Image !== 'undefined') {
   Object.values(TILE_ASSET_URLS).forEach((url) => {
     requestSprite(url, false);
   });
-  for (const [key, url] of BUNDLED_SPRITE_URLS.entries()) {
-    requestSprite(url, key === 'city_devourer');
+  requestSprite(WATER_TEXTURE_URL, false);
+  for (const url of BUNDLED_SPRITE_URLS.values()) {
+    requestSprite(url, true);
   }
 }
 
 function mapFactionToSpriteKey(factionId: FactionId): string {
-  return factionId === 'ironforge' ? 'dwarf' : factionId;
+  switch (factionId) {
+    case 'ironforge':
+      return 'dwarf';
+    case 'necropolis':
+      return 'undead';
+    case 'draconic':
+      return 'draconian';
+    default:
+      return factionId;
+  }
+}
+
+/**
+ * Returns loaded seamless 2.5D pixel-art water texture from `src/assets/sprites/`.
+ */
+export function getWaterTexture(): HTMLImageElement | null {
+  const drawable = requestSprite(WATER_TEXTURE_URL, false);
+  return drawable instanceof HTMLImageElement && isSpriteReady(drawable) ? drawable : null;
 }
 
 /**
@@ -225,11 +362,11 @@ function mapFactionToSpriteKey(factionId: FactionId): string {
 export function getTileTexture(terrain: TerrainType): HTMLImageElement | null {
   const key: Exclude<TerrainType, 'city'> = terrain === 'city' ? 'plains' : terrain;
   const drawable = requestSprite(TILE_ASSET_URLS[key], false);
-  return drawable instanceof HTMLImageElement ? drawable : null;
+  return drawable instanceof HTMLImageElement && isSpriteReady(drawable) ? drawable : null;
 }
 
 /**
- * Resolves unit sprite from `src/assets/sprites/` (or falls back to `/sprites/...`).
+ * Resolves unit sprite from `src/assets/sprites/`.
  */
 export function getUnitSprite(
   factionId: FactionId,
@@ -237,42 +374,47 @@ export function getUnitSprite(
   slot: UnitSlot,
   isRanged: boolean
 ): SpriteDrawable | null {
-  const semanticType = isRanged ? 'ranged' : 'melee';
   const mappedFaction = mapFactionToSpriteKey(factionId);
 
-  const semanticKey = `${mappedFaction}_era${era}_${semanticType}`;
-  const bundledSemanticUrl = BUNDLED_SPRITE_URLS.get(semanticKey);
-  if (bundledSemanticUrl) {
-    return requestSprite(bundledSemanticUrl, false);
+  if (slot === 'unique') {
+    const uniqueKey = `${mappedFaction}_unique`;
+    const uniqueUrl = BUNDLED_SPRITE_URLS.get(uniqueKey);
+    if (uniqueUrl) {
+      return requestSprite(uniqueUrl, true);
+    }
+  }
+
+  if (slot === 'settler' || slot === 'builder') {
+    const civUrl =
+      BUNDLED_SPRITE_URLS.get(`${mappedFaction}_${slot}`) ?? BUNDLED_SPRITE_URLS.get(slot);
+    return civUrl ? requestSprite(civUrl, true) : null;
   }
 
   const slotKey = `${mappedFaction}_era${era}_${slot}`;
   const bundledSlotUrl = BUNDLED_SPRITE_URLS.get(slotKey);
   if (bundledSlotUrl) {
-    return requestSprite(bundledSlotUrl, false);
+    return requestSprite(bundledSlotUrl, true);
   }
 
-  const primaryUrl = `/sprites/${factionId}_${era}_${semanticType}.png`;
-  const img = requestSprite(primaryUrl, false);
-  if (img) return img;
+  // Only fall back within the exact same era when a bundled unit sprite exists for that era
+  const semanticType = isRanged ? 'ranged' : 'melee';
+  const semanticKey = `${mappedFaction}_era${era}_${semanticType}`;
+  const bundledSemanticUrl = BUNDLED_SPRITE_URLS.get(semanticKey);
+  if (bundledSemanticUrl) {
+    return requestSprite(bundledSemanticUrl, true);
+  }
 
-  const fallbackUrl = `/sprites/${factionId}_${era}_${slot}.png`;
-  return requestSprite(fallbackUrl, false);
+  return null;
 }
 
 /**
- * Resolves city/fortress sprite from `src/assets/sprites/` (or falls back to `/sprites/...`).
+ * Resolves city/fortress sprite from `src/assets/sprites/`.
  */
 export function getCitySprite(owner: FactionId | null): SpriteDrawable | null {
-  if (owner) {
-    const mappedFaction = mapFactionToSpriteKey(owner);
-    const cityKey = `city_${mappedFaction}`;
-    const bundledUrl = BUNDLED_SPRITE_URLS.get(cityKey);
-    if (bundledUrl) {
-      return requestSprite(bundledUrl, cityKey === 'city_devourer');
-    }
+  const cityKey = owner ? `city_${mapFactionToSpriteKey(owner)}` : 'city_neutral';
+  const bundledUrl = BUNDLED_SPRITE_URLS.get(cityKey);
+  if (bundledUrl) {
+    return requestSprite(bundledUrl, true);
   }
-
-  const url = owner ? `/sprites/city_${owner}.png` : '/sprites/city_neutral.png';
-  return requestSprite(url, false);
+  return null;
 }
