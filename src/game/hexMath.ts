@@ -22,11 +22,29 @@ export function areFactionsAtWar(
   return diplomacy[getDiplomacyKey(a, b)]?.status === 'war';
 }
 
+export function areUnitsAllied(a: UnitInstance, b: UnitInstance): boolean {
+  if (a.isRogue && b.isRogue) return true;
+  if (a.isRogue || b.isRogue) return false;
+  return a.factionId === b.factionId;
+}
+
+export function areUnitsHostile(
+  diplomacy: Record<string, DiplomacyRelation> | undefined,
+  a: UnitInstance,
+  b: UnitInstance
+): boolean {
+  if (a.isRogue && b.isRogue) return false;
+  if (Boolean(a.isRogue) !== Boolean(b.isRogue)) return true;
+  return areFactionsAtWar(diplomacy, a.factionId, b.factionId);
+}
+
 export function canEnterFactionTerritory(
   diplomacy: Record<string, DiplomacyRelation> | undefined,
   unitFaction: FactionId,
-  tileOwner: FactionId | null | undefined
+  tileOwner: FactionId | null | undefined,
+  isRogue = false
 ): boolean {
+  if (isRogue) return true;
   if (!tileOwner || tileOwner === unitFaction || !diplomacy) return true;
   const rel = diplomacy[getDiplomacyKey(unitFaction, tileOwner)];
   return Boolean(rel && (rel.status === 'war' || rel.openBorders));
@@ -142,12 +160,40 @@ export function getTerrainDefenseBonus(terrain: HexTile['terrain']): number {
   }
 }
 
+export function getTerrainDefensePct(terrain: HexTile['terrain']): number {
+  switch (terrain) {
+    case 'forest':
+      return 20;
+    case 'mountain':
+      return 35;
+    case 'city':
+      return 25;
+    case 'marsh':
+      return 10;
+    case 'water':
+    case 'plains':
+    default:
+      return 0;
+  }
+}
+
 export function getUnitMoveCost(
   tile: HexTile,
   unit: UnitInstance,
   era: Era,
   researchedTechIds?: string[]
 ): number {
+  const hasPathfinder = Boolean(unit.promotions?.includes('pathfinder'));
+
+  if (unit.isRogue) {
+    if (tile.terrain === 'water') return tile.hasBridge ? 1 : Infinity;
+    if (tile.terrain === 'mountain') return Infinity;
+    if (tile.terrain === 'forest' || tile.terrain === 'marsh') {
+      return hasPathfinder ? 1 : 2;
+    }
+    return 1;
+  }
+
   const bp = getEffectiveBlueprint(unit.factionId, era, unit.slot, researchedTechIds);
   const bonuses = researchedTechIds
     ? computeTechBonuses(unit.factionId, researchedTechIds)
@@ -171,11 +217,18 @@ export function getUnitMoveCost(
     return Infinity;
   }
   if (tile.terrain === 'forest') {
-    if (unit.factionId === 'sylvan' || ignoresTerrain) return 1;
+    if (unit.factionId === 'sylvan' || ignoresTerrain || hasPathfinder) return 1;
     return 2;
   }
   if (tile.terrain === 'marsh') {
-    if (unit.factionId === 'devourer' || unit.factionId === 'sylvan' || ignoresTerrain) return 1;
+    if (
+      unit.factionId === 'devourer' ||
+      unit.factionId === 'sylvan' ||
+      ignoresTerrain ||
+      hasPathfinder
+    ) {
+      return 1;
+    }
     return 2;
   }
   return 1;
@@ -197,14 +250,16 @@ export function getReachableHexes(
   const occupiedByOther = new Set<string>();
   for (const u of units) {
     if (u.id === unit.id || u.hp <= 0) continue;
-    if (u.factionId === unit.factionId) occupiedByFriend.add(hexKey(u.col, u.row));
+    if (areUnitsAllied(unit, u)) occupiedByFriend.add(hexKey(u.col, u.row));
     else occupiedByOther.add(hexKey(u.col, u.row));
   }
 
   const neutralCitySet = new Set<string>();
   const rivalCitySet = new Set<string>();
   for (const c of cities) {
-    if (c.owner === null) {
+    if (unit.isRogue) {
+      rivalCitySet.add(hexKey(c.col, c.row));
+    } else if (c.owner === null) {
       neutralCitySet.add(hexKey(c.col, c.row));
     } else if (c.owner !== unit.factionId) {
       rivalCitySet.add(hexKey(c.col, c.row));
@@ -236,7 +291,7 @@ export function getReachableHexes(
       if (isCivilianUnit && neutralCitySet.has(nKey)) continue; // civilians cannot capture cities
 
       const tile = grid[nb.row][nb.col];
-      if (!canEnterFactionTerritory(diplomacy, unit.factionId, tile.owner)) {
+      if (!canEnterFactionTerritory(diplomacy, unit.factionId, tile.owner, Boolean(unit.isRogue))) {
         continue; // requires War or Open Borders to enter rival cultural territory
       }
 
@@ -289,27 +344,28 @@ export function getAttackableTargets(
   }
 
   for (const u of units) {
-    if (u.hp <= 0 || u.factionId === unit.factionId) continue;
-    if (!areFactionsAtWar(diplomacy, unit.factionId, u.factionId)) continue;
+    if (u.hp <= 0) continue;
+    if (!areUnitsHostile(diplomacy, unit, u)) continue;
     const dist = hexDistance({ col: unit.col, row: unit.row }, { col: u.col, row: u.row });
     if (dist <= unit.range && dist >= 1) {
       enemyUnitKeys.add(hexKey(u.col, u.row));
     }
   }
 
-  for (const c of cities) {
-    if (c.owner === unit.factionId) continue;
-    if (c.owner !== null && !areFactionsAtWar(diplomacy, unit.factionId, c.owner)) continue;
+  if (!unit.isRogue) {
+    for (const c of cities) {
+      if (c.owner === unit.factionId) continue;
+      if (c.owner !== null && !areFactionsAtWar(diplomacy, unit.factionId, c.owner)) continue;
 
-    const cKey = hexKey(c.col, c.row);
-    // If an enemy unit is garrisoned on the city, targeting that hex attacks the unit first
-    const garrison = unitPosMap.get(cKey);
-    if (garrison && garrison.factionId !== unit.factionId) continue;
-    if (garrison && garrison.factionId === unit.factionId) continue;
+      const cKey = hexKey(c.col, c.row);
+      // If an enemy unit is garrisoned on the city, targeting that hex attacks the unit first
+      const garrison = unitPosMap.get(cKey);
+      if (garrison) continue;
 
-    const dist = hexDistance({ col: unit.col, row: unit.row }, { col: c.col, row: c.row });
-    if (dist <= unit.range && dist >= 1) {
-      enemyCityKeys.add(cKey);
+      const dist = hexDistance({ col: unit.col, row: unit.row }, { col: c.col, row: c.row });
+      if (dist <= unit.range && dist >= 1) {
+        enemyCityKeys.add(cKey);
+      }
     }
   }
 

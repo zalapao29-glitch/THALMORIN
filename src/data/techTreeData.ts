@@ -43,6 +43,7 @@ export interface TechNodeEffect {
   goldPerTurnBonus?: number;
   sciencePerTurnBonus?: number;
   turnHealBonus?: number;
+  unlocksAscensionProject?: boolean;
 }
 
 export interface TechNodeDef {
@@ -870,8 +871,14 @@ export const TECH_TREE_NODES: TechNodeDef[] = [
     scienceCost: 340,
     requires: ['t_e4_heritage'],
     iconKey: 'heritage',
-    effectSummary: ['+25% All Attack', '+6 All Defense', '+15% City Defense'],
+    effectSummary: [
+      'Unlocks Arcane Ascension Monument (Science Victory)',
+      '+25% All Attack',
+      '+6 All Defense',
+      '+15% City Defense',
+    ],
     effect: {
+      unlocksAscensionProject: true,
       meleeAtkPct: 25,
       rangedAtkPct: 25,
       cavalryAtkPct: 25,

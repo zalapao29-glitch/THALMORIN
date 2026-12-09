@@ -1,5 +1,6 @@
-import { Shield, Swords, Sparkles, Compass } from 'lucide-react';
+import { Shield, Swords, Sparkles, Compass, Play } from 'lucide-react';
 import { ERA_ROMAN, FACTION_LIST } from '../game/factions';
+import { SaveMetadata } from '../game/saveLoad';
 import { Era, FactionId } from '../game/types';
 import { soundEngine } from '../game/audio';
 import { FactionSpritePreview } from './FactionSpritePreview';
@@ -8,6 +9,8 @@ interface FactionSelectProps {
   selectedFaction: FactionId;
   onSelectFaction: (id: FactionId) => void;
   onStartCampaign: () => void;
+  autoSaveMeta: SaveMetadata | null;
+  onContinueCampaign: () => void;
   mapSeed: string;
   onRegenerateSeed: () => void;
 }
@@ -16,6 +19,8 @@ export function FactionSelect({
   selectedFaction,
   onSelectFaction,
   onStartCampaign,
+  autoSaveMeta,
+  onContinueCampaign,
   mapSeed,
   onRegenerateSeed,
 }: FactionSelectProps) {
@@ -166,16 +171,36 @@ export function FactionSelect({
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            soundEngine.playEraHorn();
-            onStartCampaign();
-          }}
-          className="min-h-[42px] px-5 sm:px-7 py-2.5 rounded-xs font-display font-bold text-xs sm:text-sm tracking-[0.1em] uppercase bg-gradient-to-b from-[#d9b25f] to-[#9b7123] text-[#0c0f14] border border-[#f5d78e] shadow-[0_4px_18px_rgba(197,155,73,0.35)] hover:brightness-110 active:scale-[0.99] transition-all cursor-pointer whitespace-nowrap shrink-0"
-        >
-          Start Campaign
-        </button>
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          {autoSaveMeta && (
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playEraHorn();
+                onContinueCampaign();
+              }}
+              title={`Resume ${autoSaveMeta.factionName} · Turn ${autoSaveMeta.turn} · Era ${ERA_ROMAN[autoSaveMeta.era]}`}
+              className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 sm:px-5 py-2 rounded-xs font-display font-bold text-xs sm:text-sm tracking-[0.06em] uppercase border border-[#38bdf8] bg-gradient-to-b from-[#16344a] to-[#0e2233] text-[#e0f2fe] hover:border-[#7dd3fc] hover:brightness-110 active:scale-[0.99] transition-all cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Play className="w-3.5 h-3.5 text-[#7dd3fc] fill-current shrink-0" />
+              <span>Continue Campaign</span>
+              <span className="hidden md:inline font-mono-num text-[11px] text-[#bae6fd] font-normal">
+                · T{autoSaveMeta.turn}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.playEraHorn();
+              onStartCampaign();
+            }}
+            className="min-h-[42px] px-5 sm:px-7 py-2.5 rounded-xs font-display font-bold text-xs sm:text-sm tracking-[0.1em] uppercase bg-gradient-to-b from-[#d9b25f] to-[#9b7123] text-[#0c0f14] border border-[#f5d78e] shadow-[0_4px_18px_rgba(197,155,73,0.35)] hover:brightness-110 active:scale-[0.99] transition-all cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Start Campaign
+          </button>
+        </div>
       </footer>
     </div>
   );

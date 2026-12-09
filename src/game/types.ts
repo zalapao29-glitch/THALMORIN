@@ -109,7 +109,33 @@ export interface CityData {
   foodNeeded: number;
   building: CityBuildingId | null;
   isCapital: boolean;
+  originalOwner?: FactionId | null;
 }
+
+export type RuinRewardType =
+  | 'lost_treasury'
+  | 'forgotten_scrolls'
+  | 'wandering_artisan'
+  | 'vantage_map';
+
+export interface RuinDiscoveryResult {
+  rewardType: RuinRewardType;
+  title: string;
+  description: string;
+  col: number;
+  row: number;
+  factionId: FactionId;
+  spawnedUnit?: UnitInstance | null;
+}
+
+export interface RogueCampData {
+  id: string;
+  col: number;
+  row: number;
+  lastSpawnTurn: number;
+}
+
+export type PromotionId = 'battle_hardened' | 'iron_guard' | 'pathfinder';
 
 export interface HexTile {
   col: number;
@@ -120,12 +146,15 @@ export interface HexTile {
   owner?: FactionId | null;
   ownerCityId?: string | null;
   improvement?: TileImprovementType | null;
+  hasRuin?: boolean;
+  rogueCamp?: RogueCampData | null;
   seed: number;
 }
 
 export interface UnitInstance {
   id: string;
   factionId: FactionId;
+  isRogue?: boolean;
   era?: Era;
   slot: UnitSlot;
   col: number;
@@ -140,6 +169,9 @@ export interface UnitInstance {
   hasAttacked: boolean;
   kills: number;
   veterancy: number; // 0, 1, 2, 3
+  xp?: number;
+  promotions?: PromotionId[];
+  pendingPromotionChoices?: [PromotionId, PromotionId] | null;
   isMinion?: boolean;
   isCivilian?: boolean;
   chargesLeft?: number;
@@ -171,6 +203,10 @@ export interface FactionState {
   researchedTechIds: string[];
   kills: number;
   citiesCaptured: number;
+  citiesFounded: number;
+  ascensionCityId: string | null;
+  ascensionProgress: number;
+  ascensionCompleted: boolean;
 }
 
 export interface ProjectileAnim {
@@ -217,11 +253,23 @@ export interface DiplomacyRelation {
   openBorders: boolean;
 }
 
+export type VictoryType = 'domination' | 'science' | 'economic';
+
+export interface VictoryOutcome {
+  outcome: 'VICTORY' | 'DEFEAT';
+  victoryType: VictoryType | 'eliminated';
+  winnerFaction: FactionId | null;
+  reason: string;
+}
+
 export type GamePhase = 'FACTION_SELECT' | 'PLAYING' | 'VICTORY' | 'DEFEAT';
 
 export interface GameStats {
   turns: number;
   battlesWon: number;
+  citiesFounded: number;
   citiesCaptured: number;
+  techsUnlocked: number;
+  finalScore: number;
   finalEra: Era;
 }

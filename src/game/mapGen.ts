@@ -148,6 +148,7 @@ export function generateBattleMap(
     foodNeeded: 12,
     building: null,
     isCapital: true,
+    originalOwner: cap.owner,
   }));
 
   // Shuffle neutral city names & place 6 well-spaced neutral fortresses
@@ -422,6 +423,72 @@ export function generateBattleMap(
       }
       cur = next;
     }
+  }
+
+  // Spawn 2-3 neutral Rogue Encampments in remote corners / edges away from starting capitals
+  const startingCapitals = cities.filter((c) => c.isCapital);
+  const campCandidates: { col: number; row: number; score: number }[] = [];
+  for (let row = 0; row < GRID_ROWS; row++) {
+    for (let col = 0; col < GRID_COLS; col++) {
+      const tile = grid[row][col];
+      if (tile.terrain !== 'plains' && tile.terrain !== 'forest' && tile.terrain !== 'marsh') continue;
+      if (cities.some((c) => hexDistance({ col, row }, c) < 2)) continue;
+      const minCapDist = Math.min(
+        ...startingCapitals.map((cap) => hexDistance({ col, row }, cap))
+      );
+      if (minCapDist < 4) continue;
+
+      const edgeScore =
+        (col <= 2 || col >= GRID_COLS - 3 ? 3 : 0) +
+        (row <= 1 || row >= GRID_ROWS - 2 ? 3 : 0) +
+        minCapDist * 0.6 +
+        rand() * 1.5;
+      campCandidates.push({ col, row, score: edgeScore });
+    }
+  }
+  campCandidates.sort((a, b) => b.score - a.score);
+  const placedCamps: { col: number; row: number }[] = [];
+  for (const cand of campCandidates) {
+    if (placedCamps.length >= 3) break;
+    if (placedCamps.some((p) => hexDistance(p, cand) < 5)) continue;
+    grid[cand.row][cand.col].rogueCamp = {
+      id: `camp_${placedCamps.length}`,
+      col: cand.col,
+      row: cand.row,
+      lastSpawnTurn: 1,
+    };
+    placedCamps.push({ col: cand.col, row: cand.row });
+  }
+
+  // Scatter 6 Ancient Ruins across unexplored land hexes
+  const ruinCandidates: { col: number; row: number; randKey: number; capDist: number }[] = [];
+  for (let row = 0; row < GRID_ROWS; row++) {
+    for (let col = 0; col < GRID_COLS; col++) {
+      const tile = grid[row][col];
+      if (tile.terrain !== 'plains' && tile.terrain !== 'forest' && tile.terrain !== 'marsh') continue;
+      if (tile.rogueCamp) continue;
+      if (cities.some((c) => c.col === col && c.row === row)) continue;
+      const minCapDist = Math.min(
+        ...startingCapitals.map((cap) => hexDistance({ col, row }, cap))
+      );
+      if (minCapDist < 3) continue;
+      ruinCandidates.push({ col, row, randKey: rand(), capDist: minCapDist });
+    }
+  }
+  // Prefer unexplored tiles (distance >= 4 from capitals) first
+  ruinCandidates.sort((a, b) => {
+    const aUnexp = a.capDist >= 4 ? 1 : 0;
+    const bUnexp = b.capDist >= 4 ? 1 : 0;
+    if (aUnexp !== bUnexp) return bUnexp - aUnexp;
+    return a.randKey - b.randKey;
+  });
+  const placedRuins: { col: number; row: number }[] = [];
+  for (const cand of ruinCandidates) {
+    if (placedRuins.length >= 6) break;
+    if (placedRuins.some((p) => hexDistance(p, cand) < 3)) continue;
+    if (placedCamps.some((p) => hexDistance(p, cand) < 2)) continue;
+    grid[cand.row][cand.col].hasRuin = true;
+    placedRuins.push({ col: cand.col, row: cand.row });
   }
 
   return { seedCode, grid, cities };

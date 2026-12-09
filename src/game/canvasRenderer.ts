@@ -329,7 +329,8 @@ export function renderGameCanvas(
   for (const u of data.units) {
     if (u.hp <= 0 || data.aiHiddenUnitIds?.has(u.id)) continue;
     const disp = data.aiDisplayPos?.get(u.id) ?? { col: u.col, row: u.row };
-    if (u.factionId !== data.playerFaction && getTileVisibility(data.visibility, disp.col, disp.row) !== 'visible') {
+    const isFriendlyToPlayer = !u.isRogue && u.factionId === data.playerFaction;
+    if (!isFriendlyToPlayer && getTileVisibility(data.visibility, disp.col, disp.row) !== 'visible') {
       continue;
     }
     const anim = data.moveAnims.get(u.id);
@@ -353,7 +354,7 @@ export function renderGameCanvas(
     });
   }
 
-  // Only draw procedural forest/mountain overhangs if their tile PNG is not loaded yet, plus Tile Improvements
+  // Only draw procedural forest/mountain overhangs if their tile PNG is not loaded yet, plus Tile Improvements, Ruins & Rogue Camps
   for (const entry of sortedTiles) {
     const { tile, x, y } = entry;
     if (getTileVisibility(data.visibility, tile.col, tile.row) === 'unexplored') continue;
@@ -374,14 +375,27 @@ export function renderGameCanvas(
         draw: () => drawTileImprovement(ctx, tile, x, y, data.timeMs),
       });
     }
+    if (tile.hasRuin) {
+      props.push({
+        sortY: y - 0.5,
+        draw: () => drawAncientRuin(ctx, tile, x, y, data.timeMs),
+      });
+    }
+    if (tile.rogueCamp) {
+      props.push({
+        sortY: y - 0.4,
+        draw: () => drawRogueEncampment(ctx, tile, x, y, data.timeMs),
+      });
+    }
   }
 
-  // Absolute Hex Snapping for every Unit (hide enemy units outside active sight)
+  // Absolute Hex Snapping for every Unit (hide enemy/rogue units outside active sight)
   for (const u of data.units) {
     if (u.hp <= 0 || data.aiHiddenUnitIds?.has(u.id)) continue;
     const disp = data.aiDisplayPos?.get(u.id) ?? { col: u.col, row: u.row };
     const vis = getTileVisibility(data.visibility, disp.col, disp.row);
-    if (u.factionId !== data.playerFaction && vis !== 'visible') continue;
+    const isFriendlyToPlayer = !u.isRogue && u.factionId === data.playerFaction;
+    if (!isFriendlyToPlayer && vis !== 'visible') continue;
 
     const anim = data.moveAnims.get(u.id);
     const exact = hexToPixel(disp.col, disp.row);
@@ -1689,6 +1703,150 @@ function drawTileImprovement(
     ctx.closePath();
     ctx.fill();
   }
+
+  ctx.restore();
+}
+
+function drawAncientRuin(
+  ctx: CanvasRenderingContext2D,
+  tile: HexTile,
+  x: number,
+  y: number,
+  timeMs: number
+) {
+  ctx.save();
+  ctx.translate(x, y);
+
+  const pulse = 0.55 + 0.35 * Math.sin(timeMs * 0.004 + tile.seed);
+  const aura = ctx.createRadialGradient(0, -4, 3, 0, -4, 22);
+  aura.addColorStop(0, `rgba(245, 200, 90, ${0.32 * pulse})`);
+  aura.addColorStop(1, 'rgba(245, 200, 90, 0)');
+  ctx.fillStyle = aura;
+  ctx.beginPath();
+  ctx.ellipse(0, 2, 22, 11, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Cracked moss-stone foundation plinth
+  ctx.fillStyle = '#475569';
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.ellipse(0, 4, 15, 7, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Broken weathered pillars + arch lintel
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillRect(-11, -13, 5, 16);
+  ctx.strokeRect(-11, -13, 5, 16);
+  ctx.fillRect(6, -11, 5, 14);
+  ctx.strokeRect(6, -11, 5, 14);
+
+  // Tilted stone lintel
+  ctx.fillStyle = '#cbd5e1';
+  ctx.beginPath();
+  ctx.moveTo(-14, -13);
+  ctx.lineTo(13, -10.5);
+  ctx.lineTo(12, -15.5);
+  ctx.lineTo(-13, -17.5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Glowing golden rune crystal hovering inside the arch
+  const bob = Math.sin(timeMs * 0.004 + tile.col) * 1.5;
+  ctx.fillStyle = '#fde047';
+  ctx.strokeStyle = '#fef9c3';
+  ctx.lineWidth = 0.9;
+  ctx.beginPath();
+  ctx.moveTo(0, -10 + bob);
+  ctx.lineTo(3.5, -4 + bob);
+  ctx.lineTo(0, 2 + bob);
+  ctx.lineTo(-3.5, -4 + bob);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawRogueEncampment(
+  ctx: CanvasRenderingContext2D,
+  tile: HexTile,
+  x: number,
+  y: number,
+  timeMs: number
+) {
+  ctx.save();
+  ctx.translate(x, y);
+
+  // Scorched dirt clearing
+  ctx.fillStyle = 'rgba(30, 16, 14, 0.72)';
+  ctx.beginPath();
+  ctx.ellipse(0, 3, 21, 10, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Sharpened dark-timber palisade stakes around back rim
+  ctx.fillStyle = '#452719';
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1;
+  for (const sx of [-16, -10, -4, 4, 10, 16]) {
+    const sy = -6 + Math.abs(sx) * 0.25;
+    ctx.beginPath();
+    ctx.moveTo(sx - 2, sy + 6);
+    ctx.lineTo(sx, sy - 6);
+    ctx.lineTo(sx + 2, sy + 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Crimson & black raider tent
+  ctx.fillStyle = '#7f1d1d';
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(-13, 5);
+  ctx.lineTo(-1, -14);
+  ctx.lineTo(12, 5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#18181b';
+  ctx.beginPath();
+  ctx.moveTo(-3, 5);
+  ctx.lineTo(-1, -5);
+  ctx.lineTo(3, 5);
+  ctx.closePath();
+  ctx.fill();
+
+  // Flickering campfire glow
+  const flicker = 0.8 + 0.3 * Math.sin(timeMs * 0.012 + tile.seed);
+  ctx.fillStyle = '#f97316';
+  ctx.beginPath();
+  ctx.arc(-9, 6, 3.2 * flicker, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#fde047';
+  ctx.beginPath();
+  ctx.arc(-9, 6, 1.5 * flicker, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Skull war-standard
+  ctx.strokeStyle = '#78350f';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(12, 5);
+  ctx.lineTo(12, -18);
+  ctx.stroke();
+
+  ctx.fillStyle = '#dc2626';
+  ctx.beginPath();
+  ctx.moveTo(12, -18);
+  ctx.lineTo(22, -14);
+  ctx.lineTo(12, -10);
+  ctx.closePath();
+  ctx.fill();
 
   ctx.restore();
 }

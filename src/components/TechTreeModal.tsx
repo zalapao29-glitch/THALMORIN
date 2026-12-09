@@ -396,6 +396,11 @@ export function TechTreeModal({
                       <span className="font-display text-[11px] font-bold leading-tight truncate">
                         {node.name}
                       </span>
+                      {node.effect.unlocksAscensionProject && (
+                        <span className="px-1 py-0.5 rounded-xs text-[8px] font-display font-bold uppercase bg-[#1b2f45] text-[#7dd3fc] border border-[#38bdf8]/60 shrink-0">
+                          Victory
+                        </span>
+                      )}
                     </div>
 
                     <div className="shrink-0">

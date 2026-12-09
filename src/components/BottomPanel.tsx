@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  Award,
   Building2,
   Check,
   Construction,
@@ -17,6 +18,8 @@ import {
 } from 'lucide-react';
 import { CITY_BUILDINGS } from '../data/techTreeData';
 import {
+  ASCENSION_GOLD_COST,
+  ASCENSION_SCIENCE_COST,
   BRIDGE_BUILD_GOLD_COST,
   BuilderTileAction,
   getCityDefenseUpgradeCost,
@@ -25,8 +28,9 @@ import {
   getCityRecruitOptions,
   getUnitBlueprintForUnit,
   getUnlockedBuildings,
+  PROMOTION_DEFS,
 } from '../game/engine';
-import { ERA_ROMAN, FACTIONS } from '../game/factions';
+import { computeTechBonuses, ERA_ROMAN, FACTIONS } from '../game/factions';
 import { getFactionTerrainTag, getTerrainDefenseBonus } from '../game/hexMath';
 import {
   CityBuildingId,
@@ -35,6 +39,7 @@ import {
   FactionId,
   FactionState,
   HexTile,
+  PromotionId,
   UnitInstance,
   UnitSlot,
   VisibilityState,
@@ -65,7 +70,9 @@ interface BottomPanelProps {
   onRecruitUnit: (city: CityData, slot: UnitSlot, sourceEra: Era) => void;
   onUpgradeCity: (city: CityData, type: 'gold' | 'defense') => void;
   onConstructBuilding: (city: CityData, buildingId: CityBuildingId) => void;
+  onStartAscensionMonument: (city: CityData) => void;
   onFortifyUnit: (unit: UnitInstance) => void;
+  onPromoteUnit: (unit: UnitInstance, promoId: PromotionId) => void;
   onFoundCity: (unit: UnitInstance) => void;
   onBuildImprovement: (unit: UnitInstance) => void;
   onToggleBridgeMode: () => void;
@@ -100,7 +107,9 @@ export function BottomPanel({
   onRecruitUnit,
   onUpgradeCity,
   onConstructBuilding,
+  onStartAscensionMonument,
   onFortifyUnit,
+  onPromoteUnit,
   onFoundCity,
   onBuildImprovement,
   onToggleBridgeMode,
@@ -123,12 +132,16 @@ export function BottomPanel({
     !showUnitDetails && selectedCity !== null && selectedCity.owner === playerFaction;
 
   const renderUnitInfo = (unit: UnitInstance) => {
-    const unitFaction = FACTIONS[unit.factionId];
-    const unitFactionState = factions[unit.factionId];
-    const unitEra = unit.era ?? unitFactionState.era;
-    const bp = getUnitBlueprintForUnit(unit, unitEra, unitFactionState.researchedTechIds);
-    const isOwn = unit.factionId === playerFaction;
-    const terrainTag = getFactionTerrainTag(unit.factionId);
+    const isRogue = Boolean(unit.isRogue);
+    const unitFaction = isRogue ? null : FACTIONS[unit.factionId];
+    const unitFactionState = isRogue ? null : factions[unit.factionId];
+    const unitEra = unit.era ?? unitFactionState?.era ?? 1;
+    const bp = getUnitBlueprintForUnit(unit, unitEra, unitFactionState?.researchedTechIds);
+    const isOwn = !isRogue && unit.factionId === playerFaction;
+    const terrainTag = isRogue ? '' : getFactionTerrainTag(unit.factionId);
+    const unitFactionName = isRogue ? 'Rogue Raiders' : unitFaction?.name ?? '';
+    const unitColor = isRogue ? '#dc2626' : unitFaction?.color ?? '#c59b49';
+    const unitGlowColor = isRogue ? '#f87171' : unitFaction?.colorGlow ?? '#f2d28a';
     const hpPct = Math.max(0, Math.min(100, Math.round((unit.hp / unit.maxHp) * 100)));
     const isCivilianUnit = Boolean(unit.isCivilian || unit.slot === 'builder' || unit.slot === 'settler');
     const canFortify = isOwn && !isAiTurn && !isCivilianUnit && unit.movesLeft > 0 && !unit.hasAttacked;
@@ -143,6 +156,13 @@ export function BottomPanel({
     const canSpawnNow = hasSpawnAbility && spawnCooldown === 0 && spawnableCount > 0;
     const showFoundCity = isOwn && !isAiTurn && isSettler;
     const showBuilderImprove = isOwn && !isAiTurn && isBuilder && builderAction !== null;
+    const unitPromotions = unit.promotions ?? [];
+    const pendingChoices =
+      isOwn && !isAiTurn && unit.pendingPromotionChoices
+        ? unit.pendingPromotionChoices[0] === unit.pendingPromotionChoices[1]
+          ? [unit.pendingPromotionChoices[0]]
+          : unit.pendingPromotionChoices
+        : null;
 
     return (
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 md:gap-5 w-full min-w-0">
@@ -156,6 +176,7 @@ export function BottomPanel({
               maxHp={unit.maxHp}
               veterancy={unit.veterancy}
               isMinion={unit.isMinion}
+              isRogue={isRogue}
               size={50}
             />
           </div>
@@ -165,7 +186,13 @@ export function BottomPanel({
                 {bp.name}
               </h3>
               <span className="font-display text-[11px] sm:text-xs font-bold text-[#e2be73] shrink-0">
-                {isCivilianUnit ? 'Civilian' : bp.isUnique ? 'Unique' : `Era ${ERA_ROMAN[unitEra]}`}
+                {isRogue
+                  ? 'Hostile Raider'
+                  : isCivilianUnit
+                  ? 'Civilian'
+                  : bp.isUnique
+                  ? 'Unique'
+                  : `Era ${ERA_ROMAN[unitEra]}`}
               </span>
               {isBuilder && (
                 <span className="text-[11px] sm:text-xs font-mono-num font-semibold text-[#34d399] shrink-0">
@@ -177,14 +204,28 @@ export function BottomPanel({
                   {'★'.repeat(unit.veterancy)}
                 </span>
               )}
+              {!isRogue && !isCivilianUnit && unitPromotions.length < 3 && (
+                <span className="text-[10px] sm:text-[11px] font-mono-num text-[#38bdf8] shrink-0">
+                  · XP {unit.xp ?? 0}/100
+                </span>
+              )}
               {unit.rooted && (
                 <span className="text-[11px] font-semibold text-[#f87171]">· Rooted</span>
               )}
             </div>
-            <div className="flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs text-[#b0a48e] mt-0.5 truncate">
-              <span style={{ color: unitFaction.colorGlow }}>{unitFaction.name}</span>
+            <div className="flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs text-[#b0a48e] mt-0.5 flex-wrap">
+              <span style={{ color: unitGlowColor }}>{unitFactionName}</span>
               <span aria-hidden="true">·</span>
               <span>{bp.roleLabel}</span>
+              {unitPromotions.map((pid) => (
+                <span
+                  key={pid}
+                  title={PROMOTION_DEFS[pid].summary}
+                  className="px-1.5 py-0.5 rounded-xs border border-[#b48a3e]/70 bg-[#231b0e] text-[10px] font-semibold text-[#f5d78e] leading-none"
+                >
+                  {PROMOTION_DEFS[pid].name}
+                </span>
+              ))}
               {bp.flankBonus && (
                 <span className="hidden sm:inline text-[#e2be73]">· +35% Flank</span>
               )}
@@ -225,7 +266,7 @@ export function BottomPanel({
               <div className="flex-1 h-2 bg-[#090b10] rounded-xs overflow-hidden border border-[#594726]">
                 <div
                   className="h-full transition-all duration-150"
-                  style={{ width: `${hpPct}%`, backgroundColor: unitFaction.color }}
+                  style={{ width: `${hpPct}%`, backgroundColor: unitColor }}
                 />
               </div>
               <span className="font-mono-num text-[11px] sm:text-xs text-[#e8e1d1] shrink-0">
@@ -288,13 +329,39 @@ export function BottomPanel({
         </div>
 
         {/* Unit Actions */}
-        {(showFoundCity ||
+        {(pendingChoices ||
+          showFoundCity ||
           showBuilderImprove ||
           canFortify ||
           canBuildBridge ||
           hasSpawnAbility ||
           hasFriendlyCityUnderUnit) && (
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
+            {pendingChoices && (
+              <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xs border border-[#f5d78e] bg-[#241c0d] shadow-[0_0_16px_rgba(245,215,142,0.28)]">
+                <span className="inline-flex items-center gap-1 px-1.5 text-[10px] font-display font-bold uppercase tracking-wider text-[#f5d78e]">
+                  <Award className="w-3.5 h-3.5 text-[#f5d78e]" />
+                  <span>Promote!</span>
+                </span>
+                {pendingChoices.map((promoId) => {
+                  const def = PROMOTION_DEFS[promoId];
+                  return (
+                    <button
+                      key={promoId}
+                      type="button"
+                      onClick={() => onPromoteUnit(unit, promoId)}
+                      title={def.summary}
+                      className="inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1 rounded-xs border border-[#e2be73] bg-gradient-to-b from-[#3d2e14] to-[#261c0b] text-[11px] font-semibold text-[#fef3c7] hover:brightness-115 cursor-pointer whitespace-nowrap"
+                    >
+                      <span className="font-display font-bold">{def.name}</span>
+                      <span className="font-mono-num text-[10px] text-[#fcd34d]">
+                        ({def.shortLabel})
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             {showFoundCity && (
               <button
                 type="button"
@@ -429,6 +496,15 @@ export function BottomPanel({
     const defCost = getCityDefenseUpgradeCost(city);
     const isOccupied = garrisonedUnit !== null;
     const unlockedBuildings = getUnlockedBuildings(playerState);
+    const techBonuses = computeTechBonuses(playerFaction, playerState.researchedTechIds);
+    const ascensionUnlocked = techBonuses.ascensionProjectUnlocked;
+    const isMonumentHere = playerState.ascensionCityId === city.id;
+    const canStartMonument =
+      ascensionUnlocked &&
+      !playerState.ascensionCompleted &&
+      !playerState.ascensionCityId &&
+      !isAiTurn &&
+      playerState.gold >= ASCENSION_GOLD_COST;
     const constructedBuilding = city.building ? CITY_BUILDINGS[city.building] : null;
     const pop = city.population ?? 1;
     const food = city.food ?? 0;
@@ -681,6 +757,45 @@ export function BottomPanel({
                 Unlock Market, Library &amp; Unique Sanctums in Tech Tree
               </button>
             )}
+
+            {ascensionUnlocked && (
+              <>
+                <span className="h-3.5 w-px bg-[#4a3b20] mx-0.5 shrink-0" />
+                {playerState.ascensionCompleted ? (
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs border border-[#38bdf8] bg-[#0f2433] text-[11px] text-[#bae6fd] whitespace-nowrap shrink-0">
+                    <Sparkles className="w-3 h-3 text-[#7dd3fc]" />
+                    <span className="font-display font-bold">Ascension Monument Complete</span>
+                  </div>
+                ) : isMonumentHere ? (
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs border border-[#38bdf8] bg-[#102233] text-[11px] text-[#bae6fd] whitespace-nowrap shrink-0">
+                    <Sparkles className="w-3 h-3 text-[#7dd3fc]" />
+                    <span className="font-display font-bold">
+                      Ascension Monument ({playerState.ascensionProgress}/{ASCENSION_SCIENCE_COST} Sci)
+                    </span>
+                  </div>
+                ) : playerState.ascensionCityId ? (
+                  <span className="text-[11px] font-mono-num text-[#7dd3fc] whitespace-nowrap shrink-0">
+                    Ascension: {playerState.ascensionProgress}/{ASCENSION_SCIENCE_COST} Sci
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!canStartMonument}
+                    onClick={() => onStartAscensionMonument(city)}
+                    title={`Commission Arcane Ascension Monument (${ASCENSION_GOLD_COST}G + ${ASCENSION_SCIENCE_COST} Science) for Science Victory`}
+                    className={`inline-flex items-center gap-1.5 min-h-[28px] px-2.5 py-0.5 rounded-xs border text-[11px] transition-all whitespace-nowrap shrink-0 ${
+                      canStartMonument
+                        ? 'border-[#38bdf8] bg-gradient-to-b from-[#163149] to-[#102233] text-[#e0f2fe] hover:border-[#f5d78e] shadow-[0_0_12px_rgba(56,189,248,0.28)] cursor-pointer'
+                        : 'border-[#2c3340] bg-[#101319] text-[#6b7280] cursor-not-allowed'
+                    }`}
+                  >
+                    <Sparkles className="w-3 h-3 text-[#38bdf8] shrink-0" />
+                    <span className="font-display font-bold">Arcane Ascension Monument</span>
+                    <span className="font-mono-num text-[#f4d791]">{ASCENSION_GOLD_COST}G+{ASCENSION_SCIENCE_COST}S</span>
+                  </button>
+                )}
+              </>
+            )}
           </div>
         </div>
 
@@ -763,6 +878,16 @@ export function BottomPanel({
                 {improvementInfo && (
                   <span className="text-[11px] sm:text-xs font-medium text-[#6ee7b7]">
                     · {improvementInfo}
+                  </span>
+                )}
+                {selectedTile?.hasRuin && (
+                  <span className="text-[11px] sm:text-xs font-semibold text-[#7dd3fc]">
+                    · Ancient Ruins (Step onto hex for a discovery)
+                  </span>
+                )}
+                {selectedTile?.rogueCamp && (
+                  <span className="text-[11px] sm:text-xs font-semibold text-[#f87171]">
+                    · Rogue Encampment (Clear for +50 Gold)
                   </span>
                 )}
                 {selectedTile?.owner && (

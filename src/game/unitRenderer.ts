@@ -19,7 +19,25 @@ export function drawUnitToken(
   isPortrait = false
 ) {
   const faction = FACTIONS[unit.factionId];
-  const bp = getEffectiveBlueprint(unit.factionId, era, unit.slot);
+  const bp: UnitBlueprint = unit.isRogue
+    ? {
+        slot: 'melee',
+        name: 'Rogue Bandit',
+        roleLabel: 'Outlaw Raider',
+        isRanged: false,
+        maxHp: unit.maxHp,
+        attack: unit.attack,
+        defense: unit.defense,
+        range: unit.range,
+        move: unit.move,
+        cost: 0,
+        attackVisual: 'sword',
+        silhouette: 'rogue_bandit',
+      }
+    : getEffectiveBlueprint(unit.factionId, era, unit.slot);
+  const unitColor = unit.isRogue ? '#dc2626' : faction.color;
+  const unitGlow = unit.isRogue ? '#f87171' : faction.colorGlow;
+  const unitSoft = unit.isRogue ? 'rgba(220, 38, 38, 0.34)' : faction.colorSoft;
 
   ctx.save();
   ctx.translate(x, y);
@@ -43,15 +61,15 @@ export function drawUnitToken(
   ctx.save();
   ctx.translate(0, 12);
   const discGrad = ctx.createRadialGradient(-4, -2, 2, 0, 0, 19);
-  discGrad.addColorStop(0, bp.isUnique ? '#6b5630' : '#46505e');
-  discGrad.addColorStop(0.65, bp.isUnique ? '#2e2414' : '#1d232d');
+  discGrad.addColorStop(0, unit.isRogue ? '#3f1515' : bp.isUnique ? '#6b5630' : '#46505e');
+  discGrad.addColorStop(0.65, unit.isRogue ? '#1e0b0b' : bp.isUnique ? '#2e2414' : '#1d232d');
   discGrad.addColorStop(1, '#090b10');
   ctx.fillStyle = discGrad;
   ctx.beginPath();
   ctx.ellipse(0, 0, 18.5, 7.6, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.strokeStyle = isSelected ? '#f5d78e' : bp.isUnique ? '#f5d78e' : faction.color;
+  ctx.strokeStyle = isSelected ? '#f5d78e' : bp.isUnique ? '#f5d78e' : unitColor;
   ctx.lineWidth = isSelected ? 2.2 : bp.isUnique ? 1.9 : 1.5;
   ctx.stroke();
 
@@ -66,7 +84,7 @@ export function drawUnitToken(
   ctx.save();
   ctx.translate(0, bob);
   const aura = ctx.createRadialGradient(0, -7, 3, 0, -7, bp.isUnique ? 34 : 29);
-  aura.addColorStop(0, bp.isUnique ? 'rgba(245, 215, 142, 0.36)' : faction.colorSoft);
+  aura.addColorStop(0, bp.isUnique ? 'rgba(245, 215, 142, 0.36)' : unitSoft);
   aura.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = aura;
   ctx.beginPath();
@@ -74,9 +92,12 @@ export function drawUnitToken(
   ctx.fill();
 
   // 4. Individual PNG Sprite OR Multi-Layered Illustrated Miniature
-  const externalSprite = unit.isMinion
-    ? getUnitSprite(unit.factionId, 1, 'melee', false)
-    : getUnitSprite(unit.factionId, era, unit.slot, bp.isRanged);
+  const externalSprite =
+    unit.isRogue
+      ? null
+      : unit.isMinion
+      ? getUnitSprite(unit.factionId, 1, 'melee', false)
+      : getUnitSprite(unit.factionId, era, unit.slot, bp.isRanged);
 
   let spriteDrawH = 0;
   let drewSprite = false;
@@ -112,10 +133,11 @@ export function drawUnitToken(
       unit.factionId,
       era,
       bp,
-      faction.color,
-      faction.colorGlow,
+      unitColor,
+      unitGlow,
       timeMs,
-      unit.isMinion
+      unit.isMinion,
+      unit.isRogue
     );
   }
   ctx.restore();
@@ -173,24 +195,26 @@ export function drawUnitToken(
     ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
     ctx.fillStyle = '#1b212b';
     ctx.fillRect(bx, by, barW, barH);
-    ctx.fillStyle = faction.color;
+    ctx.fillStyle = unitColor;
     ctx.fillRect(bx, by, barW * hpRatio, barH);
     ctx.fillStyle = 'rgba(255,255,255,0.22)';
     ctx.fillRect(bx, by, barW * hpRatio, 1.4);
 
-    // 8. Era Roman Crest (or Star for Unique Champions) on Baseplate Left
-    ctx.fillStyle = bp.isUnique ? '#2b200e' : '#0f141c';
-    ctx.strokeStyle = bp.isUnique ? '#f5d78e' : '#8b7039';
+    // 8. Era Roman Crest (or Star for Unique Champions / ! for Rogue Bandits) on Baseplate Left
+    ctx.fillStyle = unit.isRogue ? '#330b0b' : bp.isUnique ? '#2b200e' : '#0f141c';
+    ctx.strokeStyle = unit.isRogue ? '#ef4444' : bp.isUnique ? '#f5d78e' : '#8b7039';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.arc(-16.5, 10, 5.6, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = bp.isUnique ? '#fef08a' : '#f0dec0';
+    ctx.fillStyle = unit.isRogue ? '#fecaca' : bp.isUnique ? '#fef08a' : '#f0dec0';
     ctx.font = 'bold 6.5px "Cinzel", serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const crestLabel = unit.isMinion
+    const crestLabel = unit.isRogue
+      ? '!'
+      : unit.isMinion
       ? 'M'
       : bp.isUnique
       ? '★'
@@ -201,8 +225,34 @@ export function drawUnitToken(
       : ERA_ROMAN[era];
     ctx.fillText(crestLabel, -16.5, 10.5);
 
-    // 9. Builder Remaining Charges Badge (e.g. 3/3) above active/selected Builder
-    if (unit.slot === 'builder' && unit.chargesLeft !== undefined) {
+    // 9. Glowing "PROMOTE!" Badge above promotion-ready unit
+    if (unit.pendingPromotionChoices && !unit.isRogue) {
+      const pulse = 0.65 + 0.35 * Math.sin(timeMs * 0.008);
+      const label = 'PROMOTE!';
+      const pillW = 48;
+      const pillH = 12.5;
+      const px = -pillW / 2;
+      const py = by - pillH - 4.5;
+      ctx.save();
+      ctx.shadowColor = `rgba(250, 204, 21, ${pulse})`;
+      ctx.shadowBlur = 9;
+      ctx.fillStyle = '#2d1e07';
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(px, py, pillW, pillH, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#fef08a';
+      ctx.font = '800 7.2px "Cinzel", serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, 0, py + pillH / 2 + 0.4);
+      ctx.restore();
+    } else if (unit.slot === 'builder' && unit.chargesLeft !== undefined) {
+      // 9b. Builder Remaining Charges Badge (e.g. 3/3) above active/selected Builder
       const chargeText = `${unit.chargesLeft}/3`;
       const pillW = 24;
       const pillH = 11.5;
@@ -250,10 +300,16 @@ function drawMiniatureArtwork(
   primary: string,
   glow: string,
   timeMs: number,
-  isMinion?: boolean
+  isMinion?: boolean,
+  isRogue?: boolean
 ) {
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
+
+  if (isRogue) {
+    drawRogueBandit(ctx, primary, glow);
+    return;
+  }
 
   if (isMinion) {
     drawSkeletonWarrior(ctx, primary, glow, true);
@@ -2069,5 +2125,62 @@ function drawPrimordialAvatar(ctx: CanvasRenderingContext2D, primary: string, gl
   ctx.lineWidth = 1.6;
   ctx.beginPath();
   ctx.arc(0, -13, 12, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+function drawRogueBandit(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.3;
+
+  // Tattered dark-crimson outlaw cloak
+  ctx.fillStyle = '#18181b';
+  ctx.beginPath();
+  ctx.moveTo(-11, 11);
+  ctx.lineTo(-7, -10);
+  ctx.lineTo(7, -10);
+  ctx.lineTo(12, 11);
+  ctx.lineTo(4, 8);
+  ctx.lineTo(-3, 12);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Crimson chest sash & leather tunic
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.roundRect(-5.5, -8, 11, 17, 2.5);
+  ctx.fill();
+  ctx.stroke();
+
+  // Hooded head & glowing red eyes
+  ctx.fillStyle = '#27272a';
+  ctx.beginPath();
+  ctx.moveTo(-6, -10);
+  ctx.quadraticCurveTo(0, -24, 6, -10);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(-2, -13, 1.3, 0, Math.PI * 2);
+  ctx.arc(2, -13, 1.3, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Jagged bandit scimitar / cleaver
+  ctx.strokeStyle = '#e5e7eb';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(7, 3);
+  ctx.quadraticCurveTo(16, -6, 14, -18);
+  ctx.stroke();
+
+  // Small spiked iron buckler
+  ctx.fillStyle = '#3f3f46';
+  ctx.strokeStyle = '#ef4444';
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.arc(-9, 1, 5.2, 0, Math.PI * 2);
+  ctx.fill();
   ctx.stroke();
 }

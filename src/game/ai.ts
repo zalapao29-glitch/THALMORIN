@@ -1,13 +1,19 @@
 import { getResolvedTechNode, getTechRushGoldCost, TECH_NODE_MAP } from '../data/techTreeData';
 import {
+  ASCENSION_GOLD_COST,
   BRIDGE_BUILD_GOLD_COST,
   buildBridgeOnHex,
   buildTileImprovement,
   canSettlerFoundCity,
+  checkAndTriggerAncientRuin,
+  clearRogueCampIfPresent,
   CombatOutcome,
   constructCityBuilding,
+  createRogueBanditUnit,
   createUnitFromBlueprint,
   declareWarBetween,
+  ECONOMIC_VICTORY_GOLD,
+  ECONOMIC_VICTORY_INCOME,
   endFactionTurn,
   foundCityWithSettler,
   getAvailableTechIds,
@@ -16,6 +22,7 @@ import {
   getCityDefenseUpgradeCost,
   getCityGoldUpgradeCost,
   getCityRecruitOptions,
+  getFactionIncome,
   getFactionMilitaryStrength,
   getRelation,
   getSpawnBroodlingHexes,
@@ -26,15 +33,17 @@ import {
   rushTechWithGold,
   setActiveTech,
   spawnBroodlingOnHex,
+  startAscensionMonument,
   startFactionTurn,
   syncAllDiscoveries,
   transferCityTerritoryOwnership,
   WorldState,
 } from './engine';
-import { CIVILIAN_BLUEPRINTS } from './factions';
+import { CIVILIAN_BLUEPRINTS, computeTechBonuses } from './factions';
 import {
   areFactionsAtWar,
   getAttackableTargets,
+  getNeighbors,
   getReachableHexes,
   hexDistance,
   hexKey,
@@ -46,6 +55,7 @@ export interface AiEvent {
     | 'era'
     | 'research'
     | 'building'
+    | 'ascension'
     | 'recruit'
     | 'spawn'
     | 'move'
@@ -72,7 +82,51 @@ export interface AiEvent {
   outcome?: CombatOutcome;
 }
 
-function chooseBestNextTech(world: WorldState, aiId: FactionId): string | null {
+type AiVictoryGoal = 'science' | 'economic' | 'domination';
+
+function evaluateAiVictoryGoal(world: WorldState, aiId: FactionId): AiVictoryGoal {
+  const fState = world.factions[aiId];
+  const bonuses = computeTechBonuses(aiId, fState.researchedTechIds);
+  const income = getFactionIncome(world, aiId);
+  const ownedCities = world.cities.filter((c) => c.owner === aiId);
+  const aiStr = getFactionMilitaryStrength(world, aiId);
+  const activeRivals = [world.playerFaction, ...world.aiFactions].filter(
+    (fid) => fid !== aiId && !world.factions[fid]?.isEliminated
+  );
+  const maxRivalStr = activeRivals.reduce(
+    (mx, fid) => Math.max(mx, getFactionMilitaryStrength(world, fid)),
+    0
+  );
+
+  // If already unlocked or building Ascension Monument, commit to Science Victory
+  if (bonuses.ascensionProjectUnlocked || fState.ascensionCityId) {
+    return 'science';
+  }
+  // If close to Economic Victory (high gold or high gold/turn), commit to Economic Victory
+  if (
+    fState.gold >= 1200 ||
+    income.gold >= 115 ||
+    ((aiId === 'terran' || aiId === 'ironforge') && income.gold >= 85 && ownedCities.length >= 2)
+  ) {
+    return 'economic';
+  }
+  // If high era / science output, pursue Science Victory
+  if (fState.era >= 4 && income.science >= 55 && aiStr >= maxRivalStr * 0.85) {
+    return 'science';
+  }
+  // If militarily ahead or holding 2+ capitals, press Domination
+  const heldCapitals = world.cities.filter((c) => c.isCapital && c.owner === aiId).length;
+  if (heldCapitals >= 2 || aiStr > maxRivalStr * 1.15) {
+    return 'domination';
+  }
+  return aiId === 'sylvan' || aiId === 'necropolis' ? 'science' : 'domination';
+}
+
+function chooseBestNextTech(
+  world: WorldState,
+  aiId: FactionId,
+  goal: AiVictoryGoal = 'domination'
+): string | null {
   const fState = world.factions[aiId];
   const available = getAvailableTechIds(fState);
   if (available.length === 0) return null;
@@ -86,12 +140,19 @@ function chooseBestNextTech(world: WorldState, aiId: FactionId): string | null {
     if (node.era > fState.era) {
       score += 26; // Eager to unlock next Era tier when ready
     }
-    if (node.row === 5 && node.era <= fState.era + 1) score += 18; // Science & Gold buildings
-    if (node.row === 7) score += node.era === 2 || node.era === 3 ? 28 : 14; // Unique building & unit
-    if (node.row === 1 || node.row === 3) score += 16; // Core Infantry / Ranged
+    if (node.row === 5 && node.era <= fState.era + 1) {
+      score += goal === 'economic' ? 36 : goal === 'science' ? 26 : 18;
+    }
+    if (node.row === 7) {
+      score += goal === 'science' ? 42 : node.era === 2 || node.era === 3 ? 28 : 16;
+    }
+    if (id === 't_e5_heritage' && goal === 'science') {
+      score += 55;
+    }
+    if (node.row === 1 || node.row === 3) score += goal === 'domination' ? 22 : 14;
     if (node.row === 2 || node.row === 4) score += ownedCitiesCount >= 2 ? 15 : 9;
-    if (node.row === 6 && node.era <= 3) score += 11; // Bridges / Embarkation / Mountains
-    score += Math.random() * 10;
+    if (node.row === 6 && node.era <= 3) score += 11;
+    score += Math.random() * 8;
     return { id, score };
   });
 
@@ -196,9 +257,58 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
     });
   }
 
+  if (turnOutcome.ascensionCompletedNow && capitalOrFirstCity) {
+    events.push({
+      type: 'ascension',
+      factionId: aiId,
+      buildingName: 'Arcane Ascension Monument Complete!',
+      toCol: capitalOrFirstCity.col,
+      toRow: capitalOrFirstCity.row,
+    });
+  }
+
+  let victoryGoal = evaluateAiVictoryGoal(world, aiId);
+  const bonuses = computeTechBonuses(aiId, fState.researchedTechIds);
+  const currentIncome = getFactionIncome(world, aiId);
+
+  // 0. Science Victory Priority: Commission Arcane Ascension Monument if Era V Capstone unlocked
+  if (
+    bonuses.ascensionProjectUnlocked &&
+    !fState.ascensionCompleted &&
+    !fState.ascensionCityId &&
+    ownedCities.length > 0 &&
+    fState.gold >= ASCENSION_GOLD_COST
+  ) {
+    const targetCity = capitalOrFirstCity ?? ownedCities[0];
+    const ascRes = startAscensionMonument(world, aiId, targetCity);
+    if (ascRes.ok) {
+      events.push({
+        type: 'ascension',
+        factionId: aiId,
+        buildingName: ascRes.completedImmediately
+          ? 'Arcane Ascension Monument Complete!'
+          : 'Arcane Ascension Monument Started',
+        toCol: targetCity.col,
+        toRow: targetCity.row,
+      });
+    }
+  }
+
+  victoryGoal = evaluateAiVictoryGoal(world, aiId);
+  const savingForAscension =
+    bonuses.ascensionProjectUnlocked &&
+    !fState.ascensionCompleted &&
+    !fState.ascensionCityId &&
+    fState.gold < ASCENSION_GOLD_COST;
+  const savingForEconomic =
+    victoryGoal === 'economic' &&
+    !savingForAscension &&
+    (currentIncome.gold >= ECONOMIC_VICTORY_INCOME || fState.gold >= 1350) &&
+    fState.gold < ECONOMIC_VICTORY_GOLD;
+
   // 1. Tech Tree Strategy: Pick an active research target & occasionally Rush with surplus Gold
   if (!fState.activeTechId) {
-    const nextTechId = chooseBestNextTech(world, aiId);
+    const nextTechId = chooseBestNextTech(world, aiId, victoryGoal);
     if (nextTechId) {
       const res = setActiveTech(world, aiId, nextTechId);
       if (res.completedImmediately && capitalOrFirstCity) {
@@ -217,7 +327,7 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
             toRow: capitalOrFirstCity.row,
           });
         }
-        const followUp = chooseBestNextTech(world, aiId);
+        const followUp = chooseBestNextTech(world, aiId, victoryGoal);
         if (followUp) {
           setActiveTech(world, aiId, followUp);
         }
@@ -225,8 +335,13 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
     }
   }
 
-  let currentUnits = world.units.filter((u) => u.factionId === aiId && u.hp > 0);
-  if (fState.activeTechId && currentUnits.length >= 2) {
+  let currentUnits = world.units.filter((u) => !u.isRogue && u.factionId === aiId && u.hp > 0);
+  if (
+    !savingForAscension &&
+    !savingForEconomic &&
+    fState.activeTechId &&
+    currentUnits.length >= 2
+  ) {
     const activeNode = getResolvedTechNode(fState.activeTechId, aiId);
     if (activeNode) {
       const rushCost = getTechRushGoldCost(activeNode, fState.activeTechProgress + fState.science);
@@ -248,7 +363,7 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
               toRow: capitalOrFirstCity.row,
             });
           }
-          const nextPick = chooseBestNextTech(world, aiId);
+          const nextPick = chooseBestNextTech(world, aiId, victoryGoal);
           if (nextPick) setActiveTech(world, aiId, nextPick);
         }
       }
@@ -256,12 +371,26 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
   }
 
   // 2. City Management: Construct 1 unlocked Building per city, Recruit military & civilians, Upgrade Market/Walls
-  currentUnits = world.units.filter((u) => u.factionId === aiId && u.hp > 0);
+  currentUnits = world.units.filter((u) => !u.isRogue && u.factionId === aiId && u.hp > 0);
   const unlockedBuildings = getUnlockedBuildings(fState);
 
   for (const city of ownedCities) {
-    if (city.building === null && unlockedBuildings.length > 0 && currentUnits.length >= 2) {
+    if (
+      !savingForAscension &&
+      !savingForEconomic &&
+      city.building === null &&
+      unlockedBuildings.length > 0 &&
+      currentUnits.length >= 2
+    ) {
       const sortedBuildings = [...unlockedBuildings].sort((a, b) => {
+        if (victoryGoal === 'economic') {
+          const goldDiff = b.goldPerTurn - a.goldPerTurn;
+          if (goldDiff !== 0) return goldDiff;
+        }
+        if (victoryGoal === 'science') {
+          const sciDiff = b.sciencePerTurn - a.sciencePerTurn;
+          if (sciDiff !== 0) return sciDiff;
+        }
         const aUnique = a.uniqueFaction === aiId ? 1 : 0;
         const bUnique = b.uniqueFaction === aiId ? 1 : 0;
         if (aUnique !== bUnique) return bUnique - aUnique;
@@ -357,7 +486,10 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
       recruitedThisCity = true;
     }
 
-    if (!recruitedThisCity) {
+    const skipNonEssentialSpend =
+      (savingForAscension || savingForEconomic) && combatUnitsCount >= 3;
+
+    if (!recruitedThisCity && !skipNonEssentialSpend) {
       const recruitOptions = getCityRecruitOptions(fState, city).filter(
         (opt) => opt.unlocked && !opt.blueprint.isCivilian
       );
@@ -374,7 +506,17 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
       const chosenOpt =
         sortedOptions.find((cand) => fState.gold >= cand.blueprint.cost) ?? sortedOptions[0];
 
-      if (!occupied && chosenOpt && fState.gold >= chosenOpt.blueprint.cost && combatUnitsCount < 11) {
+      const preferGoldUpgradeForEcon =
+        victoryGoal === 'economic' &&
+        getFactionIncome(world, aiId).gold < ECONOMIC_VICTORY_INCOME &&
+        city.goldLevel < 4 &&
+        combatUnitsCount >= 4 &&
+        fState.gold >= getCityGoldUpgradeCost(city) + 40;
+
+      if (preferGoldUpgradeForEcon) {
+        fState.gold -= getCityGoldUpgradeCost(city);
+        city.goldLevel += 1;
+      } else if (!occupied && chosenOpt && fState.gold >= chosenOpt.blueprint.cost && combatUnitsCount < 11) {
         fState.gold -= chosenOpt.blueprint.cost;
         const newUnit = createUnitFromBlueprint(
           aiId,
@@ -418,7 +560,7 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
     (fid) => fid !== aiId && !world.factions[fid]?.isEliminated
   );
   const aiCombatCount = world.units.filter(
-    (u) => u.factionId === aiId && u.hp > 0 && !u.isCivilian
+    (u) => !u.isRogue && u.factionId === aiId && u.hp > 0 && !u.isCivilian
   ).length;
   const aiStr = getFactionMilitaryStrength(world, aiId);
 
@@ -471,7 +613,11 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
 
   // 3. Move, Civilian Expansion/Improvements, Active Abilities & Attack
   const aiUnits = world.units.filter(
-    (u) => u.factionId === aiId && u.hp > 0 && (u.movesLeft > 0 || !u.hasAttacked || (u.abilityCooldown ?? 0) === 0)
+    (u) =>
+      !u.isRogue &&
+      u.factionId === aiId &&
+      u.hp > 0 &&
+      (u.movesLeft > 0 || !u.hasAttacked || (u.abilityCooldown ?? 0) === 0)
   );
 
   for (const unit of aiUnits) {
@@ -640,7 +786,7 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
     // Brood Queen Active Ability: Spawn Broodling on nearest open adjacent tile toward enemy
     const spawnTargets = getSpawnBroodlingHexes(world, unit);
     if (spawnTargets.size > 0 && currentUnits.length < 13) {
-      const enemies = world.units.filter((u) => u.hp > 0 && u.factionId !== aiId);
+      const enemies = world.units.filter((u) => u.hp > 0 && (u.isRogue || u.factionId !== aiId));
       const nonOwned = world.cities.filter((c) => c.owner !== aiId);
       let bestSpawn: { col: number; row: number; dist: number } | null = null;
       spawnTargets.forEach((key) => {
@@ -782,10 +928,11 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
 
           for (const c of visibleOrKnownGoalCities) {
             const d = hexDistance({ col, row }, { col: c.col, row: c.row });
+            const capitalBonus = c.isCapital ? (victoryGoal === 'domination' ? 65 : 30) : 0;
             if (d <= unit.range && d >= 1) {
-              score += 105;
+              score += 105 + capitalBonus;
             }
-            score -= d * 9;
+            score -= d * (c.isCapital && victoryGoal === 'domination' ? 12 : 9);
           }
 
           if (Number.isFinite(minEnemyDist)) {
@@ -801,6 +948,8 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
           const tile = world.grid[row][col];
           if (tile.terrain === 'forest') score += 4;
           if (tile.terrain === 'city') score += 8;
+          if (tile.hasRuin) score += 35;
+          if (tile.rogueCamp) score += 40;
 
           if (!bestMove || score > bestMove.score) {
             bestMove = { col, row, score };
@@ -815,6 +964,8 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
           unit.row = chosen.row;
           unit.movesLeft = 0;
           unit.isFortified = false;
+          clearRogueCampIfPresent(world, unit);
+          checkAndTriggerAncientRuin(world, unit);
           recomputeFactionVisibility(world, aiId);
 
           events.push({
@@ -861,6 +1012,7 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
         world.units.some(
           (ally) =>
             ally.id !== unit.id &&
+            !ally.isRogue &&
             ally.factionId === aiId &&
             ally.hp > 0 &&
             hexDistance({ col: ally.col, row: ally.row }, { col, row }) === 1
@@ -891,7 +1043,8 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
         const row = Number(rStr);
         const city = world.cities.find((c) => c.col === col && c.row === row);
         if (!city) return;
-        const score = (unit.slot === 'siege' ? 210 : 130) - city.hp;
+        const capitalBonus = city.isCapital ? (victoryGoal === 'domination' ? 50 : 25) : 0;
+        const score = (unit.slot === 'siege' ? 210 : 130) + capitalBonus - city.hp;
         if (score > bestTargetScore) {
           bestTargetScore = score;
           chosenTargetKey = key;
@@ -925,6 +1078,164 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
   recomputeFactionVisibility(world, aiId);
   syncAllDiscoveries(world);
   endFactionTurn(world, aiId);
+  return events;
+}
+
+export interface RogueEvent {
+  type: 'spawn' | 'move' | 'attack';
+  unit: UnitInstance;
+  fromCol?: number;
+  fromRow?: number;
+  toCol: number;
+  toRow: number;
+  outcome?: CombatOutcome;
+}
+
+export function executeRogueBanditsTurn(world: WorldState): RogueEvent[] {
+  const events: RogueEvent[] = [];
+
+  // 1. Periodically spawn new Bandits from surviving Rogue Encampments
+  let activeBandits = world.units.filter((u) => u.isRogue && u.hp > 0);
+  for (let r = 0; r < world.grid.length; r++) {
+    for (let c = 0; c < world.grid[r].length; c++) {
+      const camp = world.grid[r][c].rogueCamp;
+      if (!camp) continue;
+      if (activeBandits.length >= 5) break;
+      if (world.turn - camp.lastSpawnTurn < 3) continue;
+
+      const campOccupied = world.units.some((u) => u.hp > 0 && u.col === c && u.row === r);
+      let spawnPos: { col: number; row: number } | null = !campOccupied ? { col: c, row: r } : null;
+      if (!spawnPos) {
+        for (const nb of getNeighbors(c, r)) {
+          const tile = world.grid[nb.row]?.[nb.col];
+          if (!tile) continue;
+          if (tile.terrain === 'mountain' || (tile.terrain === 'water' && !tile.hasBridge)) continue;
+          if (world.cities.some((city) => city.col === nb.col && city.row === nb.row)) continue;
+          if (world.units.some((u) => u.hp > 0 && u.col === nb.col && u.row === nb.row)) continue;
+          spawnPos = nb;
+          break;
+        }
+      }
+      if (spawnPos) {
+        const bandit = createRogueBanditUnit(spawnPos.col, spawnPos.row, world.turn);
+        bandit.movesLeft = 0;
+        bandit.hasAttacked = true;
+        world.units.push(bandit);
+        activeBandits.push(bandit);
+        camp.lastSpawnTurn = world.turn;
+        events.push({
+          type: 'spawn',
+          unit: bandit,
+          toCol: spawnPos.col,
+          toRow: spawnPos.row,
+        });
+      }
+    }
+  }
+
+  // 2. Roam & ambush Settlers, Builders, or exposed soldiers
+  const banditsToAct = world.units.filter((u) => u.isRogue && u.hp > 0);
+  for (const bandit of banditsToAct) {
+    if (bandit.hp <= 0) continue;
+    bandit.movesLeft = bandit.rooted ? 0 : bandit.move;
+    bandit.hasAttacked = false;
+    bandit.rooted = false;
+
+    let targets = getAttackableTargets(bandit, world.units, world.cities, world.diplomacy);
+    if (targets.enemyUnitKeys.size === 0 && bandit.movesLeft > 0) {
+      const reachable = getReachableHexes(
+        bandit,
+        1,
+        world.grid,
+        world.units,
+        world.cities,
+        undefined,
+        world.diplomacy
+      );
+      if (reachable.size > 0) {
+        const civilians = world.units.filter(
+          (u) => !u.isRogue && u.hp > 0 && (u.isCivilian || u.slot === 'settler' || u.slot === 'builder')
+        );
+        const soldiers = world.units.filter(
+          (u) => !u.isRogue && u.hp > 0 && !u.isCivilian
+        );
+        let bestMove: { col: number; row: number; score: number } | null = null;
+        reachable.forEach((_cost, key) => {
+          const [cStr, rStr] = key.split(',');
+          const col = Number(cStr);
+          const row = Number(rStr);
+          let score = Math.random() * 4;
+
+          for (const civ of civilians) {
+            const d = hexDistance({ col, row }, civ);
+            if (d === 1) score += 180;
+            else if (d <= 6) score += 45 - d * 6;
+          }
+          for (const sol of soldiers) {
+            const d = hexDistance({ col, row }, sol);
+            if (d === 1) score += 85 + (1 - sol.hp / sol.maxHp) * 40;
+            else if (d <= 4) score += 20 - d * 4;
+          }
+          if (!bestMove || score > bestMove.score) {
+            bestMove = { col, row, score };
+          }
+        });
+        if (bestMove) {
+          const chosen = bestMove as { col: number; row: number; score: number };
+          const fromCol = bandit.col;
+          const fromRow = bandit.row;
+          bandit.col = chosen.col;
+          bandit.row = chosen.row;
+          bandit.movesLeft = 0;
+          events.push({
+            type: 'move',
+            unit: bandit,
+            fromCol,
+            fromRow,
+            toCol: chosen.col,
+            toRow: chosen.row,
+          });
+        }
+      }
+    }
+
+    targets = getAttackableTargets(bandit, world.units, world.cities, world.diplomacy);
+    if (targets.enemyUnitKeys.size > 0) {
+      let bestKey: string | null = null;
+      let bestScore = -Infinity;
+      targets.enemyUnitKeys.forEach((key) => {
+        const [cStr, rStr] = key.split(',');
+        const col = Number(cStr);
+        const row = Number(rStr);
+        const target = world.units.find((u) => u.hp > 0 && u.col === col && u.row === row);
+        if (!target) return;
+        const civBonus = target.isCivilian || target.slot === 'settler' || target.slot === 'builder' ? 140 : 0;
+        const score = 100 + civBonus - target.hp;
+        if (score > bestScore) {
+          bestScore = score;
+          bestKey = key;
+        }
+      });
+      if (bestKey) {
+        const [cStr, rStr] = (bestKey as string).split(',');
+        const tCol = Number(cStr);
+        const tRow = Number(rStr);
+        const preCol = bandit.col;
+        const preRow = bandit.row;
+        const outcome = resolveUnitAttack(world, bandit, tCol, tRow);
+        events.push({
+          type: 'attack',
+          unit: bandit,
+          fromCol: preCol,
+          fromRow: preRow,
+          toCol: tCol,
+          toRow: tRow,
+          outcome,
+        });
+      }
+    }
+  }
+
   return events;
 }
 

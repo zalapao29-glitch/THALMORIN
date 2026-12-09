@@ -1,4 +1,4 @@
-import { BookOpen, Coins, Compass, FlaskConical, Handshake, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { BookOpen, Coins, Compass, FlaskConical, Handshake, RotateCcw, Save, Trophy, Volume2, VolumeX } from 'lucide-react';
 import { getResolvedTechNode } from '../data/techTreeData';
 import { ERA_NAMES, ERA_ROMAN, FACTIONS } from '../game/factions';
 import { FactionState } from '../game/types';
@@ -16,6 +16,8 @@ interface TopHudProps {
   onToggleMute: () => void;
   onOpenResearch: () => void;
   onOpenDiplomacy: () => void;
+  onOpenRankings: () => void;
+  onOpenSaveLoad: () => void;
   onRegenerateMap: () => void;
   onNewCampaign: () => void;
 }
@@ -33,6 +35,8 @@ export function TopHud({
   onToggleMute,
   onOpenResearch,
   onOpenDiplomacy,
+  onOpenRankings,
+  onOpenSaveLoad,
   onRegenerateMap,
   onNewCampaign,
 }: TopHudProps) {
@@ -74,6 +78,19 @@ export function TopHud({
 
       {/* Utility Controls (Row 1 right on mobile, far right on desktop) */}
       <div className="order-2 md:order-4 flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenRankings}
+          title="World Rankings & Victory Progress"
+          aria-label="Open World Rankings and Victory Progress"
+          className="inline-flex items-center justify-center gap-1.5 min-w-[38px] min-h-[38px] sm:min-h-[36px] px-2 sm:px-2.5 py-1.5 rounded-xs border border-[#6b532b] bg-[#161a21] text-xs text-[#f4d791] hover:border-[#e2be73] hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <Trophy className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#e2be73] shrink-0" />
+          <span className="hidden sm:inline font-display text-[11px] uppercase tracking-wider">
+            Rankings
+          </span>
+        </button>
+
         <button
           type="button"
           onClick={onOpenDiplomacy}
@@ -122,6 +139,19 @@ export function TopHud({
           </span>
           <span className="font-mono-num text-[11px] text-[#a89f8c] hidden xl:inline">
             {seedCode}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenSaveLoad}
+          title="Save or Load Campaign"
+          aria-label="Open Save and Load Menu"
+          className="inline-flex items-center justify-center gap-1.5 min-w-[38px] min-h-[38px] sm:min-h-[36px] px-2 sm:px-2.5 py-1.5 rounded-xs border border-[#594726] bg-[#13171f] text-xs text-[#d6cbb3] hover:border-[#c59b49] hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <Save className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#e2be73] shrink-0" />
+          <span className="hidden lg:inline font-display text-[11px] uppercase tracking-wider">
+            Saves
           </span>
         </button>
 

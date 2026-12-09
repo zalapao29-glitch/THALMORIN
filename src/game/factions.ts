@@ -1140,6 +1140,7 @@ export interface TechBonuses {
   fastTerrain: boolean;
   ignoreAllTerrain: boolean;
   uniqueUnitUnlocked: boolean;
+  ascensionProjectUnlocked: boolean;
   unlockedBuildings: CityBuildingId[];
   unlockedRowEras: Record<1 | 2 | 3 | 4, number>;
 }
@@ -1168,6 +1169,7 @@ export function computeTechBonuses(
     fastTerrain: false,
     ignoreAllTerrain: false,
     uniqueUnitUnlocked: false,
+    ascensionProjectUnlocked: false,
     unlockedBuildings: [],
     unlockedRowEras: {
       1: 1, // Melee starts unlocked in Era 1
@@ -1200,6 +1202,7 @@ export function computeTechBonuses(
     if (ef.fastTerrain) out.fastTerrain = true;
     if (ef.ignoreAllTerrain) out.ignoreAllTerrain = true;
     if (ef.unlocksUniqueUnit) out.uniqueUnitUnlocked = true;
+    if (ef.unlocksAscensionProject) out.ascensionProjectUnlocked = true;
     if (ef.unlocksBuilding && !out.unlockedBuildings.includes(ef.unlocksBuilding)) {
       out.unlockedBuildings.push(ef.unlocksBuilding);
     }
