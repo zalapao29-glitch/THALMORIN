@@ -14,7 +14,14 @@ import {
   isCivilianUnit,
   TILT_Y,
 } from './hexMath';
-import { getCitySprite, getSpriteDimensions, getTileTexture, getWaterTexture, isSpriteReady } from './spriteLoader';
+import {
+  getCitySprite,
+  getSpriteAssetVersion,
+  getSpriteDimensions,
+  getTileTexture,
+  getWaterTexture,
+  isSpriteReady,
+} from './spriteLoader';
 import {
   AbyssalRiftPortal,
   CityData,
@@ -109,30 +116,177 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-export function renderGameCanvas(
+interface CullBounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+interface SortedTileEntry {
+  tile: HexTile;
+  x: number;
+  y: number;
+}
+
+interface TerrainCacheState {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  pixelW: number;
+  pixelH: number;
+  dpr: number;
+  panX: number;
+  panY: number;
+  zoom: number;
+  spriteVersion: number;
+  terrainHash: number;
+}
+
+let terrainCache: TerrainCacheState | null = null;
+
+export function invalidateTerrainCache(): void {
+  if (terrainCache) {
+    terrainCache.terrainHash = NaN;
+  }
+}
+
+function computeCullBounds(width: number, height: number, camera: CameraState): CullBounds {
+  const zoom = Math.max(0.1, camera.zoom);
+  const halfViewW = width / (2 * zoom);
+  const halfViewH = height / (2 * zoom);
+  const centerX = -camera.panX / zoom;
+  const centerY = -camera.panY / zoom;
+
+  // Strict viewport culling with a 2-tile buffer (+ overhang room for tall 2.5D mountains/castles)
+  const bufferX = HEX_WIDTH * 2;
+  const bufferYTop = HEX_HEIGHT * 2 + 56;
+  const bufferYBottom = HEX_HEIGHT * 2 + 32;
+
+  return {
+    minX: centerX - halfViewW - bufferX,
+    maxX: centerX + halfViewW + bufferX,
+    minY: centerY - halfViewH - bufferYTop,
+    maxY: centerY + halfViewH + bufferYBottom,
+  };
+}
+
+function isPointInBounds(x: number, y: number, bounds: CullBounds): boolean {
+  return x >= bounds.minX && x <= bounds.maxX && y >= bounds.minY && y <= bounds.maxY;
+}
+
+function getTerrainCode(terrain: HexTile['terrain']): number {
+  switch (terrain) {
+    case 'plains':
+      return 1;
+    case 'forest':
+      return 2;
+    case 'mountain':
+      return 3;
+    case 'water':
+      return 4;
+    case 'marsh':
+      return 5;
+    case 'city':
+      return 6;
+    default:
+      return 0;
+  }
+}
+
+function getOwnerCode(owner: FactionId | null | undefined): number {
+  switch (owner) {
+    case 'terran':
+      return 1;
+    case 'ironforge':
+      return 2;
+    case 'devourer':
+      return 3;
+    case 'sylvan':
+      return 4;
+    case 'necropolis':
+      return 5;
+    case 'draconic':
+      return 6;
+    default:
+      return 0;
+  }
+}
+
+function getVisibilityCode(vis: VisibilityState): number {
+  switch (vis) {
+    case 'visible':
+      return 2;
+    case 'explored':
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+function computeTerrainCacheHash(
+  grid: HexTile[][],
+  visibility: VisibilityState[][] | undefined
+): number {
+  const rows = grid.length;
+  const cols = grid[0]?.length ?? 0;
+  let hash = 2166136261;
+  hash = Math.imul(hash ^ rows, 16777619);
+  hash = Math.imul(hash ^ cols, 16777619);
+
+  for (let r = 0; r < rows; r++) {
+    const rowTiles = grid[r];
+    const visRow = visibility?.[r];
+    for (let c = 0; c < rowTiles.length; c++) {
+      const tile = rowTiles[c];
+      const visCode = visRow ? getVisibilityCode(visRow[c] ?? 'visible') : 2;
+      const packed =
+        getTerrainCode(tile.terrain) |
+        (getOwnerCode(tile.owner) << 4) |
+        ((tile.hasRoad ? 1 : 0) << 8) |
+        ((tile.hasBridge ? 1 : 0) << 9) |
+        (visCode << 10);
+      hash = Math.imul(hash ^ packed, 16777619);
+    }
+  }
+  return hash >>> 0;
+}
+
+function getVisibleSortedTiles(
+  grid: HexTile[][],
+  bounds: CullBounds
+): SortedTileEntry[] {
+  const rows = grid.length;
+  const cols = grid[0]?.length ?? 0;
+  const rowStep = 1.5 * HEX_RADIUS * TILT_Y;
+  const minRow = Math.max(0, Math.floor(bounds.minY / rowStep) - 1);
+  const maxRow = Math.min(rows - 1, Math.ceil(bounds.maxY / rowStep) + 1);
+  const minCol = Math.max(0, Math.floor(bounds.minX / HEX_WIDTH) - 1);
+  const maxCol = Math.min(cols - 1, Math.ceil(bounds.maxX / HEX_WIDTH) + 1);
+
+  const visibleTiles: SortedTileEntry[] = [];
+  for (let row = minRow; row <= maxRow; row++) {
+    const rowTiles = grid[row];
+    for (let col = minCol; col <= maxCol; col++) {
+      const tile = rowTiles[col];
+      const { x, y } = hexToPixel(col, row);
+      if (isPointInBounds(x, y, bounds)) {
+        visibleTiles.push({ tile, x, y });
+      }
+    }
+  }
+  visibleTiles.sort((a, b) => a.y - b.y || a.x - b.x);
+  return visibleTiles;
+}
+
+function renderStaticTerrainToContext(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
-  data: RenderContextData
+  data: RenderContextData,
+  visibleTiles: SortedTileEntry[]
 ) {
-  const bgGrad = ctx.createRadialGradient(
-    width * 0.5,
-    height * 0.45,
-    60,
-    width * 0.5,
-    height * 0.5,
-    Math.max(width, height) * 0.78
-  );
-  bgGrad.addColorStop(0, '#141921');
-  bgGrad.addColorStop(1, '#06080b');
-  ctx.fillStyle = bgGrad;
-  ctx.fillRect(0, 0, width, height);
-
   ctx.save();
-  ctx.translate(
-    width / 2 + data.camera.panX + data.camera.shakeX,
-    height / 2 + data.camera.panY + data.camera.shakeY
-  );
+  ctx.translate(width / 2 + data.camera.panX, height / 2 + data.camera.panY);
   ctx.scale(data.camera.zoom, data.camera.zoom);
 
   const lastHex = hexToPixel(GRID_COLS - 1, GRID_ROWS - 1);
@@ -141,7 +295,7 @@ export function renderGameCanvas(
   const boardW = lastHex.x + HEX_RADIUS * 2.3;
   const boardH = lastHex.y + HEX_RADIUS * TILT_Y * 2.5;
 
-  // Ambient War Table Drop Shadow underneath the 3D Hex Island (no clip so peaks & trees never clip)
+  // Ambient War Table Drop Shadow underneath the 3D Hex Island
   ctx.save();
   const tableShadow = ctx.createRadialGradient(
     boardX + boardW * 0.5,
@@ -158,36 +312,23 @@ export function renderGameCanvas(
   ctx.fillRect(boardX - 60, boardY - 50, boardW + 120, boardH + 120);
   ctx.restore();
 
-  // PASS 1: Top-to-Bottom Depth-Sorted Isometric Hex Tiles (anchored by bottom hex base)
-  const sortedTiles: { tile: HexTile; x: number; y: number }[] = [];
-  for (let row = 0; row < GRID_ROWS; row++) {
-    for (let col = 0; col < GRID_COLS; col++) {
-      const tile = data.grid[row][col];
-      const { x, y } = hexToPixel(col, row);
-      sortedTiles.push({ tile, x, y });
-    }
-  }
-  sortedTiles.sort((a, b) => a.y - b.y || a.x - b.x);
-
-  for (const entry of sortedTiles) {
+  // PASS 1: Top-to-Bottom Depth-Sorted Isometric Hex Tiles (viewport-culled)
+  for (const entry of visibleTiles) {
     const vis = getTileVisibility(data.visibility, entry.tile.col, entry.tile.row);
     if (vis === 'unexplored') {
       drawUnexploredBaseTile(ctx, data.grid, entry.tile, entry.x, entry.y);
     } else {
-      drawIsometricHexTile(ctx, data.grid, entry.tile, entry.x, entry.y, data.timeMs);
+      drawIsometricHexTile(ctx, data.grid, entry.tile, entry.x, entry.y, 0);
     }
   }
 
-  // PASS 2: Bridges spanning across connected water channels with submerged wooden pilings
-  drawWaterBridges(ctx, data.grid, data.timeMs, data.visibility);
+  // PASS 2b: Subtle Paved Roads constructed by Builders (viewport-culled)
+  drawRoads(ctx, data.grid, visibleTiles, data.visibility);
 
-  // PASS 2b: Subtle Paved Roads constructed by Builders
-  drawRoads(ctx, data.grid, sortedTiles, data.visibility);
-
-  // PASS 3: Faint Translucent Hex Grid aligned flush with tile bases (very faint between connected water hexes)
+  // PASS 3: Faint Translucent Hex Grid aligned flush with tile bases
   ctx.save();
   ctx.lineWidth = 0.85;
-  for (const entry of sortedTiles) {
+  for (const entry of visibleTiles) {
     const vis = getTileVisibility(data.visibility, entry.tile.col, entry.tile.row);
     if (vis === 'unexplored') {
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.035)';
@@ -204,7 +345,6 @@ export function renderGameCanvas(
       for (let e = 0; e < 6; e++) {
         const nb = getEdgeNeighborTile(data.grid, entry.tile.col, entry.tile.row, e);
         if (nb && nb.terrain === 'water') {
-          // Draw shared water-to-water grid edge once, very faintly so rivers look continuous
           if (e < 3) {
             const a = verts[e];
             const b = verts[(e + 1) % 6];
@@ -229,14 +369,149 @@ export function renderGameCanvas(
   ctx.restore();
 
   // PASS 3b: Cultural Territory Borders for Explored & Visible Owned City Hexes
-  drawCulturalTerritoryBorders(ctx, data.grid, sortedTiles, data.visibility);
+  drawCulturalTerritoryBorders(ctx, data.grid, visibleTiles, data.visibility);
 
-  // PASS 4: Interactive Glow Overlays (Move, Attack, Hover, Selected)
+  // PASS 5: Subtle Ambient Mountain Shadows onto neighboring explored/visible tiles
+  for (const entry of visibleTiles) {
+    const vis = getTileVisibility(data.visibility, entry.tile.col, entry.tile.row);
+    if (vis === 'unexplored') continue;
+    if (entry.tile.terrain === 'mountain') {
+      const { x, y } = entry;
+      ctx.save();
+      const shGrad = ctx.createRadialGradient(x + 22, y + 5, 4, x + 24, y + 5, 40);
+      shGrad.addColorStop(0, 'rgba(6, 8, 12, 0.34)');
+      shGrad.addColorStop(1, 'rgba(6, 8, 12, 0)');
+      ctx.fillStyle = shGrad;
+      ctx.beginPath();
+      ctx.ellipse(x + 23, y + 6, 38, 18, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  ctx.restore();
+}
+
+function getOrUpdateTerrainCache(
+  width: number,
+  height: number,
+  dpr: number,
+  data: RenderContextData,
+  visibleTiles: SortedTileEntry[]
+): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const pixelW = Math.max(1, Math.round(width * dpr));
+  const pixelH = Math.max(1, Math.round(height * dpr));
+
+  if (!terrainCache) {
+    const canvas = document.createElement('canvas');
+    canvas.width = pixelW;
+    canvas.height = pixelH;
+    const offCtx = canvas.getContext('2d');
+    if (!offCtx) return null;
+    terrainCache = {
+      canvas,
+      ctx: offCtx,
+      pixelW,
+      pixelH,
+      dpr,
+      panX: NaN,
+      panY: NaN,
+      zoom: NaN,
+      spriteVersion: -1,
+      terrainHash: NaN,
+    };
+  }
+
+  if (terrainCache.pixelW !== pixelW || terrainCache.pixelH !== pixelH) {
+    terrainCache.canvas.width = pixelW;
+    terrainCache.canvas.height = pixelH;
+    terrainCache.pixelW = pixelW;
+    terrainCache.pixelH = pixelH;
+    terrainCache.terrainHash = NaN;
+  }
+
+  const spriteVersion = getSpriteAssetVersion();
+  const terrainHash = computeTerrainCacheHash(data.grid, data.visibility);
+  const needsRedraw =
+    terrainCache.dpr !== dpr ||
+    terrainCache.panX !== data.camera.panX ||
+    terrainCache.panY !== data.camera.panY ||
+    terrainCache.zoom !== data.camera.zoom ||
+    terrainCache.spriteVersion !== spriteVersion ||
+    terrainCache.terrainHash !== terrainHash;
+
+  if (needsRedraw) {
+    const offCtx = terrainCache.ctx;
+    offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    offCtx.clearRect(0, 0, width, height);
+    renderStaticTerrainToContext(offCtx, width, height, data, visibleTiles);
+
+    terrainCache.dpr = dpr;
+    terrainCache.panX = data.camera.panX;
+    terrainCache.panY = data.camera.panY;
+    terrainCache.zoom = data.camera.zoom;
+    terrainCache.spriteVersion = spriteVersion;
+    terrainCache.terrainHash = terrainHash;
+  }
+
+  return terrainCache.canvas;
+}
+
+export function renderGameCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  data: RenderContextData
+) {
+  const currentTransform = typeof ctx.getTransform === 'function' ? ctx.getTransform() : null;
+  const dpr = currentTransform && currentTransform.a > 0 ? currentTransform.a : 1;
+
+  const bgGrad = ctx.createRadialGradient(
+    width * 0.5,
+    height * 0.45,
+    60,
+    width * 0.5,
+    height * 0.5,
+    Math.max(width, height) * 0.78
+  );
+  bgGrad.addColorStop(0, '#141921');
+  bgGrad.addColorStop(1, '#06080b');
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  const cullBounds = computeCullBounds(width, height, data.camera);
+  const visibleTiles = getVisibleSortedTiles(data.grid, cullBounds);
+
+  // Offscreen static terrain cache: only redrawn when camera pans/zooms, viewport resizes, sprites load, or terrain/visibility changes
+  const cachedTerrain = getOrUpdateTerrainCache(width, height, dpr, data, visibleTiles);
+
+  ctx.save();
+  if (cachedTerrain) {
+    ctx.drawImage(cachedTerrain, data.camera.shakeX, data.camera.shakeY, width, height);
+  } else {
+    ctx.save();
+    ctx.translate(data.camera.shakeX, data.camera.shakeY);
+    renderStaticTerrainToContext(ctx, width, height, data, visibleTiles);
+    ctx.restore();
+  }
+
+  ctx.translate(
+    width / 2 + data.camera.panX + data.camera.shakeX,
+    height / 2 + data.camera.panY + data.camera.shakeY
+  );
+  ctx.scale(data.camera.zoom, data.camera.zoom);
+
+  // PASS 2: Bridges spanning across connected water channels (viewport-culled)
+  drawWaterBridges(ctx, data.grid, visibleTiles, data.timeMs, data.visibility);
+
+  // PASS 4: Interactive Glow Overlays (Move, Attack, Hover, Selected — viewport-culled)
   const pulse = 0.55 + 0.35 * Math.sin(data.timeMs * 0.006);
 
   data.reachableHexes.forEach((_cost, key) => {
     const [cStr, rStr] = key.split(',');
     const { x, y } = hexToPixel(Number(cStr), Number(rStr));
+    if (!isPointInBounds(x, y, cullBounds)) return;
     const isTrespass = data.trespassTargetKeys?.has(key) ?? false;
     const isZocStop = !isTrespass && (data.zocStopKeys?.has(key) ?? false);
     ctx.save();
@@ -270,6 +545,7 @@ export function renderGameCanvas(
   const drawTargetOverlay = (key: string) => {
     const [cStr, rStr] = key.split(',');
     const { x, y } = hexToPixel(Number(cStr), Number(rStr));
+    if (!isPointInBounds(x, y, cullBounds)) return;
     ctx.save();
     traceTiltedHexPath(ctx, x, y, HEX_RADIUS - 1.5);
     ctx.fillStyle = `rgba(220, 38, 38, ${0.22 + pulse * 0.14})`;
@@ -292,6 +568,7 @@ export function renderGameCanvas(
     data.attackableRiftKeys.forEach((key) => {
       const [cStr, rStr] = key.split(',');
       const { x, y } = hexToPixel(Number(cStr), Number(rStr));
+      if (!isPointInBounds(x, y, cullBounds)) return;
       ctx.save();
       traceTiltedHexPath(ctx, x, y, HEX_RADIUS - 1.5);
       ctx.fillStyle = `rgba(168, 85, 247, ${0.24 + pulse * 0.14})`;
@@ -313,6 +590,7 @@ export function renderGameCanvas(
     data.plunderTargetKeys.forEach((key) => {
       const [cStr, rStr] = key.split(',');
       const { x, y } = hexToPixel(Number(cStr), Number(rStr));
+      if (!isPointInBounds(x, y, cullBounds)) return;
       ctx.save();
       traceTiltedHexPath(ctx, x, y, HEX_RADIUS - 1.5);
       ctx.fillStyle = `rgba(245, 158, 11, ${0.22 + pulse * 0.14})`;
@@ -340,6 +618,7 @@ export function renderGameCanvas(
     data.bridgeTargetKeys.forEach((key) => {
       const [cStr, rStr] = key.split(',');
       const { x, y } = hexToPixel(Number(cStr), Number(rStr));
+      if (!isPointInBounds(x, y, cullBounds)) return;
       ctx.save();
       traceTiltedHexPath(ctx, x, y, HEX_RADIUS - 1.5);
       ctx.fillStyle = `rgba(245, 158, 11, ${0.22 + pulse * 0.14})`;
@@ -362,6 +641,7 @@ export function renderGameCanvas(
     data.spawnTargetKeys.forEach((key) => {
       const [cStr, rStr] = key.split(',');
       const { x, y } = hexToPixel(Number(cStr), Number(rStr));
+      if (!isPointInBounds(x, y, cullBounds)) return;
       ctx.save();
       traceTiltedHexPath(ctx, x, y, HEX_RADIUS - 1.5);
       ctx.fillStyle = `rgba(168, 85, 247, ${0.22 + pulse * 0.14})`;
@@ -381,45 +661,31 @@ export function renderGameCanvas(
 
   if (data.hoveredHex) {
     const { x, y } = hexToPixel(data.hoveredHex.col, data.hoveredHex.row);
-    ctx.save();
-    traceTiltedHexPath(ctx, x, y, HEX_RADIUS - 1);
-    ctx.strokeStyle = 'rgba(242, 210, 138, 0.65)';
-    ctx.lineWidth = 1.9;
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  if (data.selectedHex) {
-    const { x, y } = hexToPixel(data.selectedHex.col, data.selectedHex.row);
-    ctx.save();
-    traceTiltedHexPath(ctx, x, y, HEX_RADIUS - 1);
-    ctx.strokeStyle = '#f5d78e';
-    ctx.lineWidth = 2.8;
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // PASS 5: Subtle Ambient Mountain Shadows onto neighboring explored/visible tiles
-  for (const entry of sortedTiles) {
-    const vis = getTileVisibility(data.visibility, entry.tile.col, entry.tile.row);
-    if (vis === 'unexplored') continue;
-    if (entry.tile.terrain === 'mountain') {
-      const { x, y } = entry;
+    if (isPointInBounds(x, y, cullBounds)) {
       ctx.save();
-      const shGrad = ctx.createRadialGradient(x + 22, y + 5, 4, x + 24, y + 5, 40);
-      shGrad.addColorStop(0, 'rgba(6, 8, 12, 0.34)');
-      shGrad.addColorStop(1, 'rgba(6, 8, 12, 0)');
-      ctx.fillStyle = shGrad;
-      ctx.beginPath();
-      ctx.ellipse(x + 23, y + 6, 38, 18, 0.2, 0, Math.PI * 2);
-      ctx.fill();
+      traceTiltedHexPath(ctx, x, y, HEX_RADIUS - 1);
+      ctx.strokeStyle = 'rgba(242, 210, 138, 0.65)';
+      ctx.lineWidth = 1.9;
+      ctx.stroke();
       ctx.restore();
     }
   }
 
-  // PASS 5b: Active Trade Route Paths (respecting Fog of War)
+  if (data.selectedHex) {
+    const { x, y } = hexToPixel(data.selectedHex.col, data.selectedHex.row);
+    if (isPointInBounds(x, y, cullBounds)) {
+      ctx.save();
+      traceTiltedHexPath(ctx, x, y, HEX_RADIUS - 1);
+      ctx.strokeStyle = '#f5d78e';
+      ctx.lineWidth = 2.8;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // PASS 5b: Active Trade Route Paths (respecting Fog of War & viewport culling)
   if (data.tradeRoutes && data.tradeRoutes.length > 0) {
-    drawTradeRoutePaths(ctx, data.tradeRoutes, data.playerFaction, data.visibility, data.timeMs);
+    drawTradeRoutePaths(ctx, data.tradeRoutes, data.playerFaction, data.visibility, data.timeMs, cullBounds);
   }
 
   // PASS 6: 2.5D Depth-Sorted Castles, Standing Units, and Procedural Overhang Fallbacks
@@ -448,6 +714,7 @@ export function renderGameCanvas(
     const vis = getTileVisibility(data.visibility, city.col, city.row);
     if (vis === 'unexplored') continue;
     const { x, y } = hexToPixel(city.col, city.row);
+    if (!isPointInBounds(x, y, cullBounds)) continue;
     const ownerEra = city.owner && data.factions[city.owner] ? data.factions[city.owner].era : 1;
     const garrisonUnit = garrisonByPos.get(cKey) ?? null;
     props.push({
@@ -456,8 +723,8 @@ export function renderGameCanvas(
     });
   }
 
-  // Only draw procedural forest/mountain overhangs if their tile PNG is not loaded yet, plus Tile Improvements, Ruins & Rogue Camps
-  for (const entry of sortedTiles) {
+  // Only draw procedural forest/mountain overhangs if their tile PNG is not loaded yet, plus Tile Improvements, Ruins & Rogue Camps (viewport-culled)
+  for (const entry of visibleTiles) {
     const { tile, x, y } = entry;
     if (getTileVisibility(data.visibility, tile.col, tile.row) === 'unexplored') continue;
     if (tile.terrain === 'forest' && !getTileTexture('forest')) {
@@ -519,6 +786,7 @@ export function renderGameCanvas(
       if (portal.hp <= 0) continue;
       if (getTileVisibility(data.visibility, portal.col, portal.row) === 'unexplored') continue;
       const { x, y } = hexToPixel(portal.col, portal.row);
+      if (!isPointInBounds(x, y, cullBounds)) continue;
       props.push({
         sortY: y - 0.2,
         draw: () => drawAbyssalRiftPortal(ctx, portal, x, y, data.timeMs),
@@ -526,7 +794,7 @@ export function renderGameCanvas(
     }
   }
 
-  // Absolute Hex Snapping for every Unit (hide enemy/rogue units outside active sight)
+  // Absolute Hex Snapping for every Unit (hide enemy/rogue units outside active sight & viewport bounds)
   for (const u of data.units) {
     if (u.hp <= 0 || data.aiHiddenUnitIds?.has(u.id)) continue;
     const disp = data.aiDisplayPos?.get(u.id) ?? { col: u.col, row: u.row };
@@ -544,6 +812,7 @@ export function renderGameCanvas(
       drawX = anim.fromX + (anim.toX - anim.fromX) * t;
       drawY = anim.fromY + (anim.toY - anim.fromY) * t;
     }
+    if (!isPointInBounds(drawX, drawY, cullBounds)) continue;
 
     const isSelected =
       data.selectedHex !== null &&
@@ -587,19 +856,27 @@ export function renderGameCanvas(
     p.draw();
   }
 
-  // PASS 6b: 3-State Fog of War & Soft-Edged Atmospheric Unexplored Mist
+  // PASS 6b: 3-State Fog of War & Soft-Edged Atmospheric Unexplored Mist (viewport-culled)
   if (data.visibility) {
-    drawFogOfWarOverlay(ctx, data.grid, sortedTiles, data.visibility, data.timeMs);
+    drawFogOfWarOverlay(ctx, data.grid, visibleTiles, data.visibility, data.timeMs);
   }
 
-  // PASS 7: Combat Projectiles, Impact Flashes & Floating Numbers
+  // PASS 7: Combat Projectiles, Impact Flashes & Floating Numbers (viewport-culled)
   for (const proj of data.projectiles) {
+    if (
+      !isPointInBounds(proj.fromX, proj.fromY, cullBounds) &&
+      !isPointInBounds(proj.toX, proj.toY, cullBounds)
+    ) {
+      continue;
+    }
     drawProjectile(ctx, proj);
   }
   for (const flash of data.impactFlashes) {
+    if (!isPointInBounds(flash.x, flash.y, cullBounds)) continue;
     drawImpactFlash(ctx, flash);
   }
   for (const ft of data.floatingTexts) {
+    if (!isPointInBounds(ft.x, ft.y, cullBounds)) continue;
     const t = Math.min(1, ft.elapsed / ft.duration);
     const alpha = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
     const riseY = ft.y - t * 32;
@@ -797,8 +1074,9 @@ function drawIsometricHexTile(
   const tex = getTileTexture(tile.terrain);
   if (isSpriteReady(tex)) {
     // Anchor each isometric tile by its bottom hex base so peaks, pine trees, and reeds protrude upward without clipping
+    const { width: texW, height: texH } = getSpriteDimensions(tex);
     const drawW = HEX_WIDTH * 1.022;
-    const drawH = drawW * (tex.naturalHeight / Math.max(1, tex.naturalWidth));
+    const drawH = drawW * (texH / Math.max(1, texW));
     const rimOffset = drawW * 0.055; // Beveled 3D slab edge height beneath the hex base
     const bottomY = y + HEX_HEIGHT / 2 + rimOffset;
     const drawX = x - drawW / 2;
@@ -930,12 +1208,13 @@ function drawSeamlessWaterTile(
   // Resolve seamless pixel-art CanvasPattern with gentle animated drift
   const waterTex = getWaterTexture();
   let waterFill: string | CanvasGradient | CanvasPattern | null = null;
-  if (waterTex && waterTex.naturalWidth > 0) {
+  if (isSpriteReady(waterTex)) {
     const pattern = ctx.createPattern(waterTex, 'repeat');
     if (pattern) {
-      // Scale ~2048px pixel-art tile to ~152 world px so pixel density matches the map tiles cleanly
+      // Scale pixel-art tile to ~152 world px so pixel density matches the map tiles cleanly
+      const { width: waterTexW } = getSpriteDimensions(waterTex);
       const worldTileSize = 152;
-      const texScale = worldTileSize / Math.max(1, waterTex.naturalWidth);
+      const texScale = worldTileSize / Math.max(1, waterTexW);
       const driftX = (timeMs * 0.0055) % worldTileSize;
       const driftY = Math.sin(timeMs * 0.00085) * 3.0 + ((timeMs * 0.0021) % worldTileSize);
       if (typeof DOMMatrix !== 'undefined' && typeof pattern.setTransform === 'function') {
@@ -1109,19 +1388,19 @@ function getBridgeAngle(grid: HexTile[][], tile: HexTile): number {
 function drawWaterBridges(
   ctx: CanvasRenderingContext2D,
   grid: HexTile[][],
+  visibleTiles: SortedTileEntry[],
   timeMs: number,
   visibility?: VisibilityState[][]
 ) {
-  for (let row = 0; row < GRID_ROWS; row++) {
-    for (let col = 0; col < GRID_COLS; col++) {
-      if (getTileVisibility(visibility, col, row) === 'unexplored') continue;
-      const wt = grid[row][col];
-      if (wt.terrain !== 'water' || !wt.hasBridge) continue;
+  for (const entry of visibleTiles) {
+    const wt = entry.tile;
+    if (wt.terrain !== 'water' || !wt.hasBridge) continue;
+    if (getTileVisibility(visibility, wt.col, wt.row) === 'unexplored') continue;
 
-      const { x, y } = hexToPixel(wt.col, wt.row);
-      const angle = getBridgeAngle(grid, wt);
-      const cosA = Math.cos(angle);
-      const sinA = Math.sin(angle);
+    const { x, y } = entry;
+    const angle = getBridgeAngle(grid, wt);
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
 
       const pilingPositions = [
         { u: -17, v: -6.5 },
@@ -1253,7 +1532,6 @@ function drawWaterBridges(
       }
 
       ctx.restore();
-    }
   }
 }
 
@@ -2351,7 +2629,8 @@ function drawTradeRoutePaths(
   tradeRoutes: TradeRoute[],
   playerFaction: FactionId,
   visibility: VisibilityState[][] | undefined,
-  timeMs: number
+  timeMs: number,
+  cullBounds: CullBounds
 ) {
   ctx.save();
   ctx.lineCap = 'round';
@@ -2373,6 +2652,9 @@ function drawTradeRoutePaths(
       if (va === 'unexplored' && vb === 'unexplored') continue;
       const pa = hexToPixel(a.col, a.row);
       const pb = hexToPixel(b.col, b.row);
+      if (!isPointInBounds(pa.x, pa.y, cullBounds) && !isPointInBounds(pb.x, pb.y, cullBounds)) {
+        continue;
+      }
       visibleSegs.push({ x1: pa.x, y1: pa.y + 3, x2: pb.x, y2: pb.y + 3 });
     }
 
@@ -2421,6 +2703,7 @@ function drawTradeRoutePaths(
       for (const ep of [startNode, endNode]) {
         if (getTileVisibility(visibility, ep.col, ep.row) === 'unexplored') continue;
         const epPx = hexToPixel(ep.col, ep.row);
+        if (!isPointInBounds(epPx.x, epPx.y, cullBounds)) continue;
         ctx.fillStyle = route.isNaval ? '#38bdf8' : '#facc15';
         ctx.strokeStyle = '#07090d';
         ctx.lineWidth = 1.2;

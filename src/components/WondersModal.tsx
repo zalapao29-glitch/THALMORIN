@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Crown, Landmark, MapPin, Sparkles, X } from 'lucide-react';
+import { CheckCircle2, Crown, Landmark, Lock, MapPin, Sparkles, X } from 'lucide-react';
+import { getResolvedTechNode, TECH_NODE_MAP } from '../data/techTreeData';
 import { WORLD_WONDERS, WonderDef } from '../data/wonders';
 import { canCityBuildWonder, WorldState } from '../game/engine';
 import { ERA_ROMAN, FACTIONS } from '../game/factions';
@@ -144,11 +145,24 @@ export const WondersModal: React.FC<WondersModalProps> = ({
             );
             const check = targetCity
               ? canCityBuildWonder(world, targetCity, def.id)
-              : { ok: false, reason: 'No owned cities', def };
+              : {
+                  ok: false,
+                  reason: 'No owned cities',
+                  def,
+                  techUnlocked: world.factions[world.playerFaction].researchedTechIds.includes(
+                    def.requiredTechId
+                  ),
+                  requiredTechName:
+                    (
+                      getResolvedTechNode(def.requiredTechId, world.playerFaction) ??
+                      TECH_NODE_MAP[def.requiredTechId]
+                    )?.name ?? def.requiredTechId,
+                  builtRecord,
+                };
 
             const ownerFaction = builtRecord ? FACTIONS[builtRecord.owner] : null;
-            const playerEra = world.factions[world.playerFaction].era;
-            const eraMet = playerEra >= def.era;
+            const techUnlocked = check.techUnlocked;
+            const requiredTechName = check.requiredTechName;
 
             return (
               <div
@@ -201,6 +215,29 @@ export const WondersModal: React.FC<WondersModalProps> = ({
                     )}
                   </div>
 
+                  {/* Tech Prerequisite & Global Status Badge */}
+                  <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border text-[11px] bg-[#0b0f16] border-[#232b3a]">
+                    <span className="text-slate-400 truncate">
+                      Tech:{' '}
+                      <span className="font-semibold text-slate-200">{requiredTechName}</span>
+                    </span>
+                    {builtRecord && ownerFaction ? (
+                      <span className="font-semibold text-slate-300 shrink-0">
+                        Built by {ownerFaction.name} in {builtRecord.cityName}
+                      </span>
+                    ) : techUnlocked ? (
+                      <span className="inline-flex items-center gap-1 font-semibold text-emerald-400 shrink-0">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Available to Build</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 font-semibold text-amber-300/90 shrink-0">
+                        <Lock className="w-3 h-3" />
+                        <span>Requires Tech: {requiredTechName}</span>
+                      </span>
+                    )}
+                  </div>
+
                   {/* Effects */}
                   <div className="bg-[#0c1017] border border-[#222a38] rounded p-2 space-y-1">
                     {def.effectsSummary.map((line, i) => (
@@ -242,14 +279,13 @@ export const WondersModal: React.FC<WondersModalProps> = ({
                 <div className="pt-1 flex items-center justify-between gap-2 border-t border-[#222937]">
                   {builtRecord && ownerFaction ? (
                     <>
-                      <div className="text-[11px]">
-                        <span className="text-slate-400">Claimed by </span>
+                      <div className="text-[11px] text-slate-300">
+                        Built by{' '}
                         <span className="font-semibold" style={{ color: ownerFaction.colorGlow }}>
                           {ownerFaction.name}
-                        </span>
-                        <span className="text-slate-500 ml-1">
-                          ({builtRecord.cityName}, T{builtRecord.completedTurn})
-                        </span>
+                        </span>{' '}
+                        in <span className="font-semibold text-slate-200">{builtRecord.cityName}</span>
+                        <span className="text-slate-500 ml-1">(T{builtRecord.completedTurn})</span>
                       </div>
                       <button
                         type="button"
@@ -270,7 +306,7 @@ export const WondersModal: React.FC<WondersModalProps> = ({
                   ) : (
                     <button
                       type="button"
-                      disabled={!check.ok || !targetCity}
+                      disabled={!check.ok || !targetCity || !techUnlocked}
                       onClick={() => {
                         if (targetCity && check.ok) {
                           onBuildWonder(targetCity.id, def.id);
@@ -279,14 +315,14 @@ export const WondersModal: React.FC<WondersModalProps> = ({
                       }}
                       className={`w-full py-2 px-3 rounded text-xs font-bold tracking-wide transition border ${
                         check.ok
-                          ? 'bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 border-amber-300/60 text-slate-950 shadow'
-                          : 'bg-[#181d27] border-[#2a3140] text-slate-500 cursor-not-allowed'
+                          ? 'bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 border-amber-300/60 text-slate-950 shadow cursor-pointer'
+                          : 'bg-[#181d27] border-[#2a3140] text-slate-400 cursor-not-allowed'
                       }`}
                     >
                       {check.ok
                         ? `Build in ${targetCity?.name} (${def.goldCost}g · ${def.buildTurns}t)`
-                        : !eraMet
-                        ? `Unlocks in Era ${ERA_ROMAN[def.era]}`
+                        : !techUnlocked
+                        ? `Requires Tech: ${requiredTechName}`
                         : check.reason ?? 'Unavailable'}
                     </button>
                   )}

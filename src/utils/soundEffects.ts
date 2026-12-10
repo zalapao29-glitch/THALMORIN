@@ -319,6 +319,34 @@ class ProceduralSoundEffects {
     }
   }
 
+  /** Majestic grand chord + bell chime when any faction completes a World Wonder */
+  public playWonderCompletedFanfare() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = [
+      { freq: 196.0, delay: 0, dur: 0.72, vol: 0.075, type: 'triangle' as OscillatorType }, // G3
+      { freq: 293.66, delay: 0.08, dur: 0.68, vol: 0.075, type: 'triangle' as OscillatorType }, // D4
+      { freq: 392.0, delay: 0.16, dur: 0.68, vol: 0.08, type: 'triangle' as OscillatorType }, // G4
+      { freq: 493.88, delay: 0.24, dur: 0.76, vol: 0.07, type: 'sine' as OscillatorType }, // B4
+      { freq: 587.33, delay: 0.34, dur: 0.9, vol: 0.085, type: 'sine' as OscillatorType }, // D5
+      { freq: 783.99, delay: 0.34, dur: 0.95, vol: 0.06, type: 'sine' as OscillatorType }, // G5
+    ];
+    for (const n of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const start = now + n.delay;
+      osc.type = n.type;
+      osc.frequency.setValueAtTime(n.freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(n.vol, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + n.dur);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + n.dur + 0.03);
+    }
+  }
+
   /** Research Complete ascending crystalline chime */
   public playTechResearchedFanfare() {
     const ctx = this.ensureContext();

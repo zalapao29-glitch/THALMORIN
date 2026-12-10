@@ -1,9 +1,11 @@
 import { useMemo } from 'react';
 import {
   Building2,
+  CheckCircle2,
   Coins,
   FlaskConical,
   Hammer,
+  Landmark,
   Lock,
   MapPin,
   RotateCcw,
@@ -14,14 +16,23 @@ import {
   X,
 } from 'lucide-react';
 import { CITY_BUILDINGS } from '../data/techTreeData';
+import { WONDER_BY_ID, WORLD_WONDERS } from '../data/wonders';
 import {
   BuyableTileOption,
   getBuyableTilesForCity,
   getTileYields,
+  isCityOccupiedUnpacified,
   resolveCityWorkedTilesFromGrid,
   RESOURCE_DEFS,
 } from '../game/citySystem';
-import { FactionHappinessSummary, FactionResourceSummary, getCityOutput } from '../game/engine';
+import {
+  canCityBuildWonder,
+  FactionHappinessSummary,
+  FactionResourceSummary,
+  getCityCourthouseCost,
+  getCityOutput,
+  WorldState,
+} from '../game/engine';
 import { FACTIONS } from '../game/factions';
 import { GRID_COLS, GRID_ROWS, hexDistance, hexKey, hexToPixel, TILT_Y } from '../game/hexMath';
 import {
@@ -32,6 +43,7 @@ import {
   FactionState,
   HexTile,
   TradeRoute,
+  WonderId,
 } from '../game/types';
 
 interface CityViewModalProps {
@@ -49,6 +61,9 @@ interface CityViewModalProps {
   onResetCitizenLocks: (city: CityData) => void;
   onChangeCityFocus: (city: CityData, focus: CityFocus) => void;
   onBuyTile: (city: CityData, col: number, row: number) => void;
+  onBuildWonder?: (cityId: string, wonderId: WonderId) => void;
+  onBuildCourthouse?: (city: CityData) => void;
+  onOpenWonders?: () => void;
   onClose: () => void;
 }
 
@@ -97,6 +112,9 @@ export function CityViewModal({
   onResetCitizenLocks,
   onChangeCityFocus,
   onBuyTile,
+  onBuildWonder,
+  onBuildCourthouse,
+  onOpenWonders,
   onClose,
 }: CityViewModalProps) {
   const workedState = useMemo(() => resolveCityWorkedTilesFromGrid(grid, city), [grid, city]);
@@ -142,6 +160,10 @@ export function CityViewModal({
   const turnsToGrow = cityOut.food > 0 ? Math.max(1, Math.ceil((foodNeeded - food) / cityOut.food)) : null;
   const currentFocus: CityFocus = city.cityFocus ?? 'balanced';
   const buildingDef = city.building ? CITY_BUILDINGS[city.building] : null;
+  const isOccupiedAnnexed = isCityOccupiedUnpacified(city, playerFaction);
+  const courthouseCost = isOccupiedAnnexed
+    ? getCityCourthouseCost(city, tradeRoutes, playerState, grid, happinessSummary)
+    : 0;
 
   // Build local hex grid centered around city within distance <= 2 (or owned/buyable dist 3)
   const centerPx = hexToPixel(city.col, city.row);
@@ -220,10 +242,33 @@ export function CityViewModal({
                 {happinessSummary.isUnhappy && (
                   <>
                     <span className="text-[#6b7280]" aria-hidden="true">·</span>
-                    <span className="text-xs font-semibold text-[#f87171]">
-                      Unhappy (-33% Food &amp; Prod)
+                    <span
+                      className={`text-xs font-semibold ${
+                        happinessSummary.unhappyTier === 3
+                          ? 'text-[#f87171]'
+                          : happinessSummary.unhappyTier === 2
+                          ? 'text-[#fb923c]'
+                          : 'text-[#facc15]'
+                      }`}
+                    >
+                      {happinessSummary.unhappyLabel}
                     </span>
                   </>
+                )}
+                {isOccupiedAnnexed && onBuildCourthouse && (
+                  <button
+                    type="button"
+                    disabled={isAiTurn || playerState.gold < courthouseCost}
+                    onClick={() => onBuildCourthouse(city)}
+                    title="Construct a Courthouse to eliminate occupied city unhappiness (-5 -> -3 city, -1.34 -> -1/pop)"
+                    className={`ml-1 px-2 py-0.5 rounded-xs border text-[11px] font-semibold transition-colors ${
+                      !isAiTurn && playerState.gold >= courthouseCost
+                        ? 'border-[#fbbf24] bg-[#2a210f] text-[#fde68a] hover:brightness-115 cursor-pointer'
+                        : 'border-[#3a3122] bg-[#14171f] text-[#6b7280] cursor-not-allowed'
+                    }`}
+                  >
+                    Build Courthouse ({courthouseCost}G)
+                  </button>
                 )}
               </div>
               <p className="text-[11px] sm:text-xs text-[#9ca3af] truncate">
@@ -730,6 +775,117 @@ export function CityViewModal({
                   })}
                 </div>
               )}
+            </div>
+
+            {/* World Wonders Production (Tech-Gated) */}
+            <div className="filigree-inset p-3 rounded-xs flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Landmark className="w-3.5 h-3.5 text-[#fbbf24]" />
+                  <span className="font-display text-xs font-bold uppercase tracking-wider text-[#e2be73]">
+                    World Wonders
+                  </span>
+                </div>
+                {onOpenWonders && (
+                  <button
+                    type="button"
+                    onClick={onOpenWonders}
+                    className="text-[11px] font-semibold text-[#fbbf24] hover:text-[#fde68a] cursor-pointer"
+                  >
+                    Open Wonder Codex
+                  </button>
+                )}
+              </div>
+
+              {city.activeWonder && WONDER_BY_ID[city.activeWonder.wonderId] && (
+                <div className="px-2.5 py-2 rounded-xs border border-[#e2be73]/60 bg-[#211a0c] text-xs">
+                  <div className="flex items-center justify-between gap-2 font-semibold text-[#f5d78e]">
+                    <span>Constructing: {WONDER_BY_ID[city.activeWonder.wonderId].name}</span>
+                    <span className="font-mono-num">
+                      {city.activeWonder.turnsDone}/{city.activeWonder.turnsRequired}t
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <div className="max-h-40 overflow-y-auto flex flex-col gap-1.5 pr-0.5">
+                {WORLD_WONDERS.map((wd) => {
+                  const check = canCityBuildWonder(
+                    {
+                      grid,
+                      cities: allCities,
+                      factions: { [playerFaction]: playerState },
+                      wonders,
+                      playerFaction,
+                    } as unknown as WorldState,
+                    city,
+                    wd.id
+                  );
+                  const builtRec = check.builtRecord;
+                  const activeInCity =
+                    city.activeWonder?.wonderId === wd.id ? city.activeWonder : null;
+                  const activeElsewhere =
+                    !activeInCity
+                      ? allCities.find(
+                          (c) => c.owner === playerFaction && c.activeWonder?.wonderId === wd.id
+                        )?.activeWonder ?? null
+                      : null;
+                  const canQueue = Boolean(onBuildWonder && check.ok && !isAiTurn);
+                  return (
+                    <div
+                      key={wd.id}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xs border border-[#2d261a] bg-[#10141c] text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-display font-bold text-[#f3ecdd] truncate">
+                          {wd.name}
+                        </div>
+                        {builtRec ? (
+                          <div className="text-[10px] text-[#9ca3af] truncate">
+                            Built by {FACTIONS[builtRec.owner].name} in {builtRec.cityName}
+                          </div>
+                        ) : activeInCity || activeElsewhere ? (
+                          <div className="text-[10px] text-[#fbbf24]">
+                            Under Construction ({(activeInCity ?? activeElsewhere)!.turnsDone}/
+                            {(activeInCity ?? activeElsewhere)!.turnsRequired}t)
+                          </div>
+                        ) : check.techUnlocked ? (
+                          <div className="inline-flex items-center gap-1 text-[10px] text-emerald-400">
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            <span>Available to Build</span>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1 text-[10px] text-amber-300/90">
+                            <Lock className="w-3 h-3 shrink-0" />
+                            <span>Requires Tech: {check.requiredTechName}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      {!builtRec && onBuildWonder && (
+                        <button
+                          type="button"
+                          disabled={!canQueue}
+                          onClick={() => {
+                            if (canQueue) onBuildWonder(city.id, wd.id);
+                          }}
+                          className={`min-h-[30px] px-2.5 py-1 rounded-xs border font-mono-num text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors ${
+                            canQueue
+                              ? 'border-[#c59b49] bg-[#241c0d] text-[#f5d78e] hover:border-[#fde68a] cursor-pointer'
+                              : 'border-[#2c3340] bg-[#12161e] text-[#6b7280] cursor-not-allowed'
+                          }`}
+                        >
+                          {activeInCity || activeElsewhere
+                            ? 'Building'
+                            : check.techUnlocked
+                            ? `${wd.goldCost}G · ${wd.buildTurns}t`
+                            : 'Locked'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>

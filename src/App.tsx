@@ -14,7 +14,7 @@ import { VictoryModal } from './components/VictoryModal';
 import { VictoryProgressModal } from './components/VictoryProgressModal';
 import { WondersModal } from './components/WondersModal';
 import { getDifficultyConfig } from './data/difficulty';
-import { DOCTRINES } from './data/doctrines';
+import { canFactionUnlockIdeology, DOCTRINES, IDEOLOGIES } from './data/doctrines';
 import { CITY_BUILDINGS } from './data/techTreeData';
 import { WORLD_WONDERS } from './data/wonders';
 import { AiEvent, executeAiFactionTurn, executeRogueBanditsTurn, RogueEvent } from './game/ai';
@@ -28,9 +28,11 @@ import {
   resolveUnitAttack,
 } from './game/combatSystem';
 import {
+  adoptFactionIdeology,
   applyUnitPromotion,
   ASCENSION_GOLD_COST,
   buildBridgeOnHex,
+  buildCityCourthouse,
   buildRoadWithBuilder,
   buildTileImprovement,
   buyTileForCity,
@@ -46,6 +48,7 @@ import {
   createInitialWorld,
   createUnitFromBlueprint,
   declareWarBetween,
+  denounceFaction,
   endFactionTurn,
   establishTradeRoute,
   foundCityWithSettler,
@@ -64,8 +67,10 @@ import {
   getPlayerVisibility,
   getRelation,
   getSpawnBroodlingHexes,
+  getUnitUpgradeInfo,
   getUnlockedBuildings,
   greetInPeace,
+  isUnitIdle,
   nextId,
   offerPeaceTreaty,
   pruneDeadAndCheckVictory,
@@ -83,6 +88,8 @@ import {
   syncIdCounterFromWorld,
   toggleCityCitizenLock,
   toggleOpenBordersBetween,
+  unlockIdeologyTenet,
+  upgradeUnitToNextEra,
   WorldState,
 } from './game/engine';
 import { computeTechBonuses, ERA_ROMAN, FACTIONS, getEffectiveBlueprint } from './game/factions';
@@ -122,6 +129,7 @@ import {
   GamePhase,
   GlobalAnnouncement,
   HexCoord,
+  IdeologyId,
   ImpactFlash,
   MoveAnim,
   ProjectileAnim,
@@ -149,6 +157,7 @@ export default function App() {
   const [mobileLegendOpen, setMobileLegendOpen] = useState<boolean>(false);
   const [researchOpen, setResearchOpen] = useState<boolean>(false);
   const [doctrineOpen, setDoctrineOpen] = useState<boolean>(false);
+  const [doctrineInitialTab, setDoctrineInitialTab] = useState<'doctrine' | 'ideology'>('doctrine');
   const [wondersOpen, setWondersOpen] = useState<boolean>(false);
   const [diplomacyOpen, setDiplomacyOpen] = useState<boolean>(false);
   const [rankingsOpen, setRankingsOpen] = useState<boolean>(false);
@@ -540,9 +549,7 @@ export default function App() {
         world.victoryResult && !world.sandboxContinued ? world.victoryResult.outcome : 'PLAYING'
       );
 
-      const ready = world.units.find(
-        (u) => !u.isRogue && u.factionId === world.playerFaction && u.hp > 0 && u.movesLeft > 0
-      );
+      const ready = world.units.find((u) => isUnitIdle(u, world.playerFaction));
       const cap = world.cities.find((c) => c.owner === world.playerFaction && c.isCapital);
       const focus = ready ?? cap ?? world.cities.find((c) => c.owner === world.playerFaction);
       setSelectedHex(focus ? { col: focus.col, row: focus.row } : null);
@@ -1250,9 +1257,13 @@ export default function App() {
           const hitZocStop = stepZocStops.has(clickedKey);
           activeUnit.col = coord.col;
           activeUnit.row = coord.row;
-          activeUnit.movesLeft = hitZocStop
+          const remainingMoves = hitZocStop
             ? 0
             : Math.max(0, Number((activeUnit.movesLeft - cost).toFixed(2)));
+          activeUnit.movesLeft = remainingMoves < 0.1 ? 0 : remainingMoves;
+          if (activeUnit.movesLeft <= 0) {
+            activeUnit.hasSkipped = true;
+          }
           activeUnit.isFortified = false;
           startMoveAnim(activeUnit.id, oldCol, oldRow, coord.col, coord.row);
           soundEngine.playMarch(activeUnit.slot);
@@ -1611,10 +1622,66 @@ export default function App() {
     }
   };
 
+  const handleAdoptIdeology = (ideologyId: IdeologyId) => {
+    const w = worldRef.current;
+    if (!w || isAiTurn) return;
+    const res = adoptFactionIdeology(w, w.playerFaction, ideologyId);
+    if (res.ok) {
+      soundEngine.playEraHorn();
+      shakeRef.current = 4;
+      const ideoDef = IDEOLOGIES[ideologyId];
+      const cap = w.cities.find((c) => c.owner === w.playerFaction);
+      if (cap) {
+        spawnFloatingText(
+          cap.col,
+          cap.row,
+          res.isFirstAdopter ? `${ideoDef.name.toUpperCase()} (+1 BONUS TENET!)` : ideoDef.name.toUpperCase(),
+          ideoDef.accentHex
+        );
+      }
+      pushAnnouncement(res.announcement);
+      saveAutoCampaign(w);
+      setAutoSaveMeta(getAutoSaveSummary());
+      bumpUi();
+    }
+  };
+
+  const handleUnlockTenet = (tenetId: string) => {
+    const w = worldRef.current;
+    if (!w || isAiTurn) return;
+    const res = unlockIdeologyTenet(w, w.playerFaction, tenetId, true);
+    if (res.ok) {
+      soundEngine.playPromotion();
+      const cap = w.cities.find((c) => c.owner === w.playerFaction);
+      const ideo = w.factions[w.playerFaction].ideology;
+      const tenetName = ideo ? IDEOLOGIES[ideo].tenets.find((t) => t.id === tenetId)?.name : undefined;
+      if (cap) {
+        spawnFloatingText(cap.col, cap.row, (tenetName ?? 'TENET').toUpperCase(), '#7dd3fc');
+      }
+      saveAutoCampaign(w);
+      setAutoSaveMeta(getAutoSaveSummary());
+      bumpUi();
+    }
+  };
+
+  const handleBuildCourthouse = (city: CityData) => {
+    const w = worldRef.current;
+    if (!w || isAiTurn || city.owner !== w.playerFaction) return;
+    if (buildCityCourthouse(w, city)) {
+      soundEngine.playConstructionComplete();
+      spawnFloatingText(city.col, city.row, 'COURTHOUSE PACIFIED!', '#fde68a');
+      saveAutoCampaign(w);
+      setAutoSaveMeta(getAutoSaveSummary());
+      bumpUi();
+    }
+  };
+
   const handleRecruitUnit = (city: CityData, slot: UnitSlot, sourceEra: Era) => {
     const w = worldRef.current;
     if (!w || isAiTurn || city.owner !== w.playerFaction) return;
     if (slot === 'trade_ship' && !isCityCoastal(w.grid, city)) return;
+    const hapNow = getFactionHappinessSummary(w, w.playerFaction);
+    if (slot === 'settler' && !hapNow.canTrainSettlers) return;
     const occupied = w.units.some((u) => u.hp > 0 && u.col === city.col && u.row === city.row);
     if (occupied) return;
 
@@ -1633,8 +1700,8 @@ export default function App() {
       if (avail < bp.strategicResourceReq.amount) return;
     }
     const finalCost = bp.isCivilian
-      ? getCityBuildingOrCivilianCost(bp.cost, city, w.tradeRoutes, fState, w.grid)
-      : getCityUnitCost(bp.cost, city, w.tradeRoutes, fState, w.grid);
+      ? getCityBuildingOrCivilianCost(bp.cost, city, w.tradeRoutes, fState, w.grid, hapNow)
+      : getCityUnitCost(bp.cost, city, w.tradeRoutes, fState, w.grid, hapNow);
     if (fState.gold < finalCost) return;
 
     fState.gold -= finalCost;
@@ -1648,7 +1715,10 @@ export default function App() {
       fState.researchedTechIds,
       city,
       fState.doctrine,
-      fState.era
+      fState.era,
+      false,
+      fState.ideology,
+      fState.ideologyTenets
     );
     w.units.push(unit);
     soundEngine.playUiClick();
@@ -1780,6 +1850,7 @@ export default function App() {
     setSpawnModeUnitId(null);
     unit.movesLeft = 0;
     unit.hasAttacked = true;
+    unit.hasSkipped = true;
     unit.isFortified = true;
     const before = unit.hp;
     unit.hp = Math.min(unit.maxHp, unit.hp + 15);
@@ -1793,8 +1864,32 @@ export default function App() {
     const w = worldRef.current;
     if (!w || isAiTurn || unit.isRogue || unit.factionId !== w.playerFaction) return;
     if (applyUnitPromotion(w, unit, promoId)) {
+      if (promoId === 'pathfinder' && unit.movesLeft >= 0.1) {
+        setSkippedUnitIds((prev) => {
+          if (!prev.has(unit.id)) return prev;
+          const next = new Set(prev);
+          next.delete(unit.id);
+          return next;
+        });
+      }
       soundEngine.playPromotion();
       spawnFloatingText(unit.col, unit.row, 'PROMOTED! +30 HP', '#f5d78e');
+      bumpUi();
+    }
+  };
+
+  const handleUpgradeUnit = (unit: UnitInstance) => {
+    const w = worldRef.current;
+    if (!w || isAiTurn || unit.isRogue || unit.factionId !== w.playerFaction) return;
+    const res = upgradeUnitToNextEra(w, unit);
+    if (res.ok) {
+      soundEngine.playPromotion();
+      spawnFloatingText(
+        unit.col,
+        unit.row,
+        `UPGRADED: ${(res.newName ?? 'UNIT').toUpperCase()}`,
+        '#38bdf8'
+      );
       bumpUi();
     }
   };
@@ -1872,7 +1967,11 @@ export default function App() {
     const oldRow = unit.row;
     unit.col = pending.toCol;
     unit.row = pending.toRow;
-    unit.movesLeft = Math.max(0, Number((unit.movesLeft - pending.cost).toFixed(2)));
+    const remainingMoves = Math.max(0, Number((unit.movesLeft - pending.cost).toFixed(2)));
+    unit.movesLeft = remainingMoves < 0.1 ? 0 : remainingMoves;
+    if (unit.movesLeft <= 0) {
+      unit.hasSkipped = true;
+    }
     unit.isFortified = false;
     startMoveAnim(unit.id, oldCol, oldRow, pending.toCol, pending.toRow);
     soundEngine.playMarch(unit.slot);
@@ -1967,17 +2066,30 @@ export default function App() {
     bumpUi();
   };
 
+  const handleDenounce = (targetId: FactionId) => {
+    const w = worldRef.current;
+    if (!w || isAiTurn) return;
+    const res = denounceFaction(w, w.playerFaction, targetId);
+    if (res.ok) {
+      soundEngine.playWarDeclaration();
+      setDiplomacyFeedback(
+        res.cancelledRoutes > 0
+          ? `Denounced ${FACTIONS[targetId].name}! Severed ${res.cancelledRoutes} trade route(s).`
+          : `Publicly denounced ${FACTIONS[targetId].name}! (-25 Relations)`
+      );
+      const cap = w.cities.find((c) => c.owner === w.playerFaction);
+      if (cap) {
+        spawnFloatingText(cap.col, cap.row, `DENOUNCED ${FACTIONS[targetId].name.toUpperCase()}`, '#fb923c');
+      }
+      bumpUi();
+    }
+  };
+
   const handleCycleReadyUnit = () => {
     const w = worldRef.current;
     if (!w) return;
     const ready = w.units.filter(
-      (u) =>
-        !u.isRogue &&
-        u.factionId === w.playerFaction &&
-        u.hp > 0 &&
-        !u.rooted &&
-        (u.movesLeft > 0 || !u.hasAttacked) &&
-        !skippedUnitIds.has(u.id)
+      (u) => isUnitIdle(u, w.playerFaction) && !skippedUnitIds.has(u.id)
     );
     const pool =
       ready.length > 0
@@ -1988,7 +2100,8 @@ export default function App() {
               u.factionId === w.playerFaction &&
               u.hp > 0 &&
               !u.rooted &&
-              (u.movesLeft > 0 || !u.hasAttacked)
+              u.movesLeft >= 0.1 &&
+              !u.isFortified
           );
     if (pool.length === 0) return;
 
@@ -1999,6 +2112,30 @@ export default function App() {
     setSpawnModeUnitId(null);
     setSelectedHex({ col: next.col, row: next.row });
     smoothPanToHex(next.col, next.row);
+    bumpUi();
+  };
+
+  const handleSkipUnit = (unit: UnitInstance) => {
+    const w = worldRef.current;
+    if (!w || isAiTurn || phase !== 'PLAYING' || unit.isRogue || unit.factionId !== w.playerFaction) {
+      return;
+    }
+    soundEngine.playUiClick();
+    unit.hasSkipped = true;
+    const nextSkipped = new Set(skippedUnitIds);
+    nextSkipped.add(unit.id);
+    setSkippedUnitIds(nextSkipped);
+
+    const nextRemaining = w.units.filter(
+      (u) => u.id !== unit.id && isUnitIdle(u, w.playerFaction) && !nextSkipped.has(u.id)
+    );
+    if (nextRemaining.length > 0) {
+      const nextFocus = nextRemaining[0];
+      setBridgeModeUnitId(null);
+      setSpawnModeUnitId(null);
+      setSelectedHex({ col: nextFocus.col, row: nextFocus.row });
+      smoothPanToHex(nextFocus.col, nextFocus.row);
+    }
     bumpUi();
   };
 
@@ -2116,6 +2253,18 @@ export default function App() {
               soundEngine.playUiClick();
               spawnFloatingText(ev.toCol, ev.toRow, `DOCTRINE: ${ev.doctrineName.toUpperCase()}`, fColor);
             }
+          } else if (ev.type === 'ideology' && ev.ideologyName) {
+            pushAnnouncement(ev.announcement);
+            if (isHexVis(ev.toCol, ev.toRow)) {
+              soundEngine.playEraHorn();
+              spawnFloatingText(ev.toCol, ev.toRow, `IDEOLOGY: ${ev.ideologyName.toUpperCase()}`, fColor);
+            }
+          } else if (ev.type === 'rebel_uprising' && ev.announcement) {
+            pushAnnouncement(ev.announcement);
+            if (isHexVis(ev.toCol, ev.toRow)) {
+              soundEngine.playWarDeclaration();
+              spawnFloatingText(ev.toCol, ev.toRow, 'REBEL UPRISING!', '#f87171');
+            }
           } else if (ev.type === 'research' && ev.techName) {
             if (isHexVis(ev.toCol, ev.toRow)) {
               soundEngine.playUiClick();
@@ -2139,7 +2288,7 @@ export default function App() {
             }
           } else if (ev.type === 'wonder_completed' && ev.announcement) {
             pushAnnouncement(ev.announcement);
-            soundEngine.playConstructionComplete();
+            soundEngine.playWonderComplete();
             if (isHexVis(ev.toCol, ev.toRow)) {
               spawnFloatingText(ev.toCol, ev.toRow, 'WONDER BUILT!', '#f5d78e');
             }
@@ -2148,6 +2297,38 @@ export default function App() {
             if (ev.factionId === w.playerFaction) {
               soundEngine.playCoins();
               spawnFloatingText(ev.toCol, ev.toRow, '+50% WONDER REFUND', '#facc15');
+            }
+          } else if (ev.type === 'denounce' && ev.announcement) {
+            pushAnnouncement(ev.announcement);
+            if (ev.targetFactionId === w.playerFaction) {
+              soundEngine.playWarDeclaration();
+              const alertCol = playerCap?.col ?? ev.toCol;
+              const alertRow = playerCap?.row ?? ev.toRow;
+              spawnFloatingText(
+                alertCol,
+                alertRow,
+                `${FACTIONS[ev.factionId].name.toUpperCase()} DENOUNCED YOU!`,
+                '#fb923c'
+              );
+            } else if (isHexVis(ev.toCol, ev.toRow)) {
+              soundEngine.playUiClick();
+              spawnFloatingText(ev.toCol, ev.toRow, 'DENOUNCED!', '#fb923c');
+            }
+          } else if (ev.type === 'coalition' && ev.announcement) {
+            pushAnnouncement(ev.announcement);
+            soundEngine.playUiClick();
+            if (isHexVis(ev.toCol, ev.toRow)) {
+              spawnFloatingText(ev.toCol, ev.toRow, 'COALITION PACT!', '#38bdf8');
+            }
+          } else if (ev.type === 'upgrade') {
+            if (isHexVis(ev.toCol, ev.toRow)) {
+              soundEngine.playPromotion();
+              spawnFloatingText(
+                ev.toCol,
+                ev.toRow,
+                `UPGRADED: ${(ev.unitName ?? 'UNIT').toUpperCase()}`,
+                '#38bdf8'
+              );
             }
           } else if (ev.type === 'recruit' && ev.unit) {
             aiHiddenUnitIdsRef.current.delete(ev.unit.id);
@@ -2160,7 +2341,12 @@ export default function App() {
             aiDisplayPosRef.current.set(ev.unit.id, { col: ev.toCol, row: ev.toRow });
             if (isHexVis(ev.toCol, ev.toRow)) {
               soundEngine.playUiClick();
-              spawnFloatingText(ev.toCol, ev.toRow, 'BROODLING!', '#c084fc');
+              spawnFloatingText(
+                ev.toCol,
+                ev.toRow,
+                ev.unit.isRebel ? 'REBEL INSURGENT!' : 'BROODLING!',
+                ev.unit.isRebel ? '#f87171' : '#c084fc'
+              );
             }
           } else if (ev.type === 'move' && ev.unit && ev.fromCol !== undefined && ev.fromRow !== undefined) {
             aiDisplayPosRef.current.set(ev.unit.id, { col: ev.toCol, row: ev.toRow });
@@ -2433,7 +2619,7 @@ export default function App() {
       for (const ann of turnRes.wonderAnnouncements) {
         pushAnnouncement(ann);
         if (ann.kind === 'wonder_completed') {
-          soundEngine.playConstructionComplete();
+          soundEngine.playWonderComplete();
           shakeRef.current = Math.max(shakeRef.current, 4);
           if (ann.col !== undefined && ann.row !== undefined) {
             spawnFloatingText(ann.col, ann.row, 'WONDER COMPLETE!', '#f5d78e');
@@ -2443,6 +2629,15 @@ export default function App() {
           if (ann.col !== undefined && ann.row !== undefined) {
             spawnFloatingText(ann.col, ann.row, '50% WONDER REFUND', '#facc15');
           }
+        }
+      }
+
+      for (const ann of turnRes.rebelAnnouncements) {
+        pushAnnouncement(ann);
+        soundEngine.playWarDeclaration();
+        shakeRef.current = Math.max(shakeRef.current, 5);
+        if (ann.col !== undefined && ann.row !== undefined) {
+          spawnFloatingText(ann.col, ann.row, 'REBEL UPRISING!', '#f87171');
         }
       }
 
@@ -2561,17 +2756,12 @@ export default function App() {
     ? world.cities.find((c) => c.id === cityViewCityId && c.owner === world.playerFaction) ?? null
     : null;
   const ownedCities = world.cities.filter((c) => c.owner === world.playerFaction);
-  const readyUnits = world.units.filter(
-    (u) =>
-      !u.isRogue &&
-      u.factionId === world.playerFaction &&
-      u.hp > 0 &&
-      !u.rooted &&
-      (u.movesLeft > 0 || !u.hasAttacked)
+  const pendingOrderUnits = world.units.filter(
+    (u) => isUnitIdle(u, world.playerFaction) && !skippedUnitIds.has(u.id)
   );
-  const pendingOrderUnits = readyUnits.filter((u) => !skippedUnitIds.has(u.id));
   const readyUnitsCount = pendingOrderUnits.length;
 
+  const ideologyUnlockStatus = canFactionUnlockIdeology(playerState, ownedCities);
   const unlockedBuildings = getUnlockedBuildings(playerState);
   const techBonusesForTurn = computeTechBonuses(world.playerFaction, playerState.researchedTechIds);
   const cityNeedingProduction =
@@ -2583,7 +2773,14 @@ export default function App() {
       const canAffordBuilding = unlockedBuildings.some(
         (b) =>
           playerState.gold >=
-          getCityBuildingOrCivilianCost(b.cost, city, world.tradeRoutes, playerState, world.grid)
+          getCityBuildingOrCivilianCost(
+            b.cost,
+            city,
+            world.tradeRoutes,
+            playerState,
+            world.grid,
+            happinessSummary
+          )
       );
       if (canAffordBuilding) return true;
       const canAffordWonder = WORLD_WONDERS.some(
@@ -2633,7 +2830,7 @@ export default function App() {
       kind: 'unit_orders',
       labelTop: `${pendingOrderUnits.length} IDLE`,
       labelBottom: 'Unit Needs Orders',
-      tooltip: 'Focus the next idle unit that still has moves or attacks.',
+      tooltip: 'Focus the next idle unit that still has remaining moves.',
       count: pendingOrderUnits.length,
       unitId: pendingOrderUnits[0].id,
     };
@@ -2700,6 +2897,7 @@ export default function App() {
         selectedUnit && pendingOrderUnits.some((u) => u.id === selectedUnit.id)
           ? selectedUnit
           : pendingOrderUnits[0];
+      targetToSkip.hasSkipped = true;
       const nextRemaining = pendingOrderUnits.filter((u) => u.id !== targetToSkip.id);
       setSkippedUnitIds((prev) => {
         const next = new Set(prev);
@@ -2756,6 +2954,10 @@ export default function App() {
     selectedUnit && !selectedUnit.isRogue && selectedUnit.factionId === world.playerFaction && !isAiTurn
       ? canBuilderBuildRoad(world, selectedUnit)
       : { ok: false };
+  const unitUpgradeInfo =
+    selectedUnit && !selectedUnit.isRogue && selectedUnit.factionId === world.playerFaction && !isAiTurn
+      ? getUnitUpgradeInfo(world, selectedUnit)
+      : null;
 
   const activeFirstContact =
     phase === 'PLAYING' && !isAiTurn && firstContactQueue.length > 0
@@ -2777,6 +2979,7 @@ export default function App() {
         discoveredRivalsCount={discoveredRivalsCount}
         wondersBuiltCount={wondersBuiltCount}
         activeWondersCount={activeWondersCount}
+        ideologyUnlocked={ideologyUnlockStatus.unlocked}
         muted={muted}
         isAiTurn={isAiTurn}
         onToggleMute={() => {
@@ -2790,6 +2993,9 @@ export default function App() {
         }}
         onOpenDoctrine={() => {
           soundEngine.playUiClick();
+          setDoctrineInitialTab(
+            playerState.doctrine !== null && ideologyUnlockStatus.unlocked ? 'ideology' : 'doctrine'
+          );
           setDoctrineOpen(true);
         }}
         onOpenWonders={() => {
@@ -2946,11 +3152,17 @@ export default function App() {
                 ann.kind === 'crisis_erupted' ||
                 ann.kind === 'rift_sealed' ||
                 ann.kind === 'crisis_resolved';
+              const isDenouncement = ann.kind === 'denouncement' || ann.kind === 'rebel_uprising';
+              const isCoalition = ann.kind === 'coalition_formed' || ann.kind === 'ideology_adopted';
               const isRefund = ann.kind === 'wonder_refund';
               const borderClass = isCrisis
                 ? 'border-[#a855f7]'
-                : isRefund
+                : ann.kind === 'rebel_uprising'
+                ? 'border-[#ef4444]'
+                : isDenouncement || isRefund
                 ? 'border-[#fb923c]'
+                : isCoalition
+                ? 'border-[#38bdf8]'
                 : 'border-[#e2be73]';
               return (
                 <div
@@ -2972,6 +3184,10 @@ export default function App() {
                       <div className="mt-0.5 p-1 rounded-xs border border-[#594726] bg-[#141820] shrink-0">
                         {isCrisis ? (
                           <Flame className="w-3.5 h-3.5 text-[#c084fc]" />
+                        ) : isDenouncement ? (
+                          <AlertTriangle className="w-3.5 h-3.5 text-[#fb923c]" />
+                        ) : isCoalition ? (
+                          <Shield className="w-3.5 h-3.5 text-[#38bdf8]" />
                         ) : (
                           <Landmark className="w-3.5 h-3.5 text-[#e2be73]" />
                         )}
@@ -3239,14 +3455,17 @@ export default function App() {
         canFoundCity={canFoundCity}
         builderStatus={builderStatus}
         canBuildRoad={canBuildRoad}
+        unitUpgradeInfo={unitUpgradeInfo}
         isAiTurn={isAiTurn}
         activeAiName={activeAiName}
         onRecruitUnit={handleRecruitUnit}
         onUpgradeCity={handleUpgradeCity}
         onConstructBuilding={handleConstructBuilding}
+        onBuildCourthouse={handleBuildCourthouse}
         onStartAscensionMonument={handleStartAscensionMonument}
         onFortifyUnit={handleFortifyUnit}
         onPromoteUnit={handlePromoteUnit}
+        onUpgradeUnit={handleUpgradeUnit}
         onFoundCity={handleFoundCity}
         onBuildImprovement={handleBuildImprovement}
         onBuildRoad={handleBuildRoad}
@@ -3288,6 +3507,7 @@ export default function App() {
           setWondersOpen(true);
         }}
         onCycleReadyUnit={handleCycleReadyUnit}
+        onSkipUnit={handleSkipUnit}
         onSmartTurnAction={handleSmartTurnAction}
         onSkipSmartAction={handleSkipSmartAction}
       />
@@ -3308,6 +3528,13 @@ export default function App() {
           onResetCitizenLocks={handleResetCitizenLocks}
           onChangeCityFocus={handleChangeCityFocus}
           onBuyTile={handleBuyCityTile}
+          onBuildWonder={handleBuildWonder}
+          onBuildCourthouse={handleBuildCourthouse}
+          onOpenWonders={() => {
+            soundEngine.playUiClick();
+            setCityViewCityId(null);
+            setWondersOpen(true);
+          }}
           onClose={() => setCityViewCityId(null)}
         />
       )}
@@ -3326,9 +3553,14 @@ export default function App() {
       <DoctrineModal
         open={doctrineOpen}
         playerState={playerState}
+        ownedCities={ownedCities}
+        adoptedIdeologies={world.adoptedIdeologies ?? []}
+        initialTab={doctrineInitialTab}
         isAiTurn={isAiTurn}
         onClose={() => setDoctrineOpen(false)}
         onSelectDoctrine={handleSelectDoctrine}
+        onAdoptIdeology={handleAdoptIdeology}
+        onUnlockTenet={handleUnlockTenet}
       />
 
       {wondersOpen && (
@@ -3369,6 +3601,7 @@ export default function App() {
         onDeclareWar={handleDeclareWar}
         onOfferPeace={handleOfferPeace}
         onToggleOpenBorders={handleToggleOpenBorders}
+        onDenounce={handleDenounce}
       />
 
       <VictoryProgressModal

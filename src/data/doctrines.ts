@@ -1,4 +1,4 @@
-import { DoctrineId, DoctrineTier, Era } from '../game/types';
+import { CityData, DoctrineId, DoctrineTier, Era, FactionState, IdeologyId } from '../game/types';
 
 export interface DoctrineTierDef {
   tier: 1 | 2 | 3;
@@ -248,6 +248,7 @@ export interface DoctrineBonuses {
   tradeRangeBonus: number;
   tradeRouteExtraProd: number;
   ascensionSpeedPct: number;
+  happinessBonus: number;
 }
 
 export function computeDoctrineBonuses(
@@ -277,6 +278,7 @@ export function computeDoctrineBonuses(
     tradeRangeBonus: 0,
     tradeRouteExtraProd: 0,
     ascensionSpeedPct: 0,
+    happinessBonus: 0,
   };
 
   if (!doctrine || tier === 0) return out;
@@ -330,12 +332,14 @@ export function computeDoctrineBonuses(
       out.cityDefensePct = 20;
       out.unitDefBonus = 3;
       out.cityFoodBonus = 2;
+      out.happinessBonus = 2;
     } else if (tier === 2) {
       out.cityDefensePct = 35;
       out.unitDefBonus = 6;
       out.cityFoodBonus = 4;
       out.cityProductionBonus = 4;
       out.friendlyHealBonus = 8;
+      out.happinessBonus = 4;
     } else {
       out.cityDefensePct = 50;
       out.unitDefBonus = 10;
@@ -343,6 +347,7 @@ export function computeDoctrineBonuses(
       out.cityProductionBonus = 8;
       out.friendlyHealBonus = 12;
       out.cityMaxHpBonus = 50;
+      out.happinessBonus = 6;
     }
   }
 
@@ -357,4 +362,283 @@ export function getDoctrineAlignment(
   if (a === b) return 'same';
   if (DOCTRINES[a].opposedTo === b) return 'opposed';
   return 'neutral';
+}
+
+export interface IdeologyTenetDef {
+  id: string;
+  name: string;
+  summary: string;
+  effectBadge: string;
+}
+
+export interface IdeologyDef {
+  id: IdeologyId;
+  name: string;
+  subtitle: string;
+  archetypeTag: string;
+  description: string;
+  accentHex: string;
+  borderHex: string;
+  surfaceHex: string;
+  glowRgba: string;
+  tenets: IdeologyTenetDef[];
+}
+
+export const IDEOLOGY_ORDER: IdeologyId[] = ['freedom', 'order', 'autocracy'];
+
+export const IDEOLOGY_TENET_GOLD_COST = 160;
+export const IDEOLOGY_BUILDING_UNLOCK_COUNT = 3;
+
+export const IDEOLOGIES: Record<IdeologyId, IdeologyDef> = {
+  freedom: {
+    id: 'freedom',
+    name: 'Freedom',
+    subtitle: 'Sovereign Liberty',
+    archetypeTag: 'Tall Empires · Culture & Great People',
+    description:
+      'Champions civic liberty, thriving metropolises, cultural wonders, and flourishing Golden Ages.',
+    accentHex: '#38bdf8',
+    borderHex: '#0284c7',
+    surfaceHex: '#0d1d2d',
+    glowRgba: 'rgba(56, 189, 248, 0.32)',
+    tenets: [
+      {
+        id: 'freedom_avant_garde',
+        name: 'Avant-Garde',
+        summary: '+25% Golden Age point generation and -25% World Wonder construction turns.',
+        effectBadge: '+25% GA & Wonder Speed',
+      },
+      {
+        id: 'freedom_universal_suffrage',
+        name: 'Universal Suffrage',
+        summary: 'Reduces empire-wide Unhappiness from Population by 50%.',
+        effectBadge: '-50% Pop Unhappiness',
+      },
+      {
+        id: 'freedom_creative_expression',
+        name: 'Creative Expression',
+        summary: '+4 Happiness per World Wonder or Cultural building (Library, Academy, Moonwell) & +4 Science/city.',
+        effectBadge: '+4 Happy/Wonder & +4 Sci',
+      },
+      {
+        id: 'freedom_civil_society',
+        name: 'Civil Society',
+        summary: '+25% Gold & Science in metropolises with Population 5+ and +2 Food per city.',
+        effectBadge: '+25% Tall Yields · +2 Food',
+      },
+    ],
+  },
+  order: {
+    id: 'order',
+    name: 'Order',
+    subtitle: 'Imperial Collectivism',
+    archetypeTag: 'Wide Expansion · Production & Science',
+    description:
+      'Mobilizes centralized industry, state academies, and frontier resettlement across sprawling realms.',
+    accentHex: '#fb7185',
+    borderHex: '#e11d48',
+    surfaceHex: '#271019',
+    glowRgba: 'rgba(225, 29, 72, 0.30)',
+    tenets: [
+      {
+        id: 'order_socialist_realism',
+        name: 'Workers’ Guilds',
+        summary: '+2 Empire Happiness for every city that has constructed a civic building.',
+        effectBadge: '+2 Happy / Built City',
+      },
+      {
+        id: 'order_workers_faculties',
+        name: 'Workers’ Faculties',
+        summary: '+25% Science output in every city with a constructed economic or industrial building.',
+        effectBadge: '+25% City Science',
+      },
+      {
+        id: 'order_five_year_plan',
+        name: 'Five-Year Plan',
+        summary: '+3 Production in every owned city, lowering all recruitment & construction costs.',
+        effectBadge: '+3 Prod / City',
+      },
+      {
+        id: 'order_resettlement',
+        name: 'Resettlement',
+        summary: 'Newly founded cities immediately start at Population 3 (+2 extra Citizens).',
+        effectBadge: 'New Cities Start Pop 3',
+      },
+    ],
+  },
+  autocracy: {
+    id: 'autocracy',
+    name: 'Autocracy',
+    subtitle: 'Iron Hegemony',
+    archetypeTag: 'Total War · Military Upkeep & Conquest',
+    description:
+      'Forges an unstoppable war machine with discounted armies, elite training, and ruthless shock tactics.',
+    accentHex: '#c084fc',
+    borderHex: '#9333ea',
+    surfaceHex: '#1f122d',
+    glowRgba: 'rgba(168, 85, 247, 0.32)',
+    tenets: [
+      {
+        id: 'autocracy_mobilization',
+        name: 'Total Mobilization',
+        summary: '-33% Gold cost for recruiting military units and upgrading units to higher Eras.',
+        effectBadge: '-33% Military & Upgrade Cost',
+      },
+      {
+        id: 'autocracy_lightning_warfare',
+        name: 'Lightning Warfare',
+        summary: '+25% Combat Strength when attacking wounded enemies and +1 Movement for Cavalry.',
+        effectBadge: '+25% vs Wounded · +1 Cav Move',
+      },
+      {
+        id: 'autocracy_police_state',
+        name: 'Iron Garrison',
+        summary: '+2 Happiness per city with fortified walls (Defense Lv 2+) or a garrisoned combat unit.',
+        effectBadge: '+2 Happy / Fortified City',
+      },
+      {
+        id: 'autocracy_total_war',
+        name: 'Total War',
+        summary: 'Newly trained combat units start with +15 XP and all armies gain +15% Attack.',
+        effectBadge: '+15 Start XP · +15% Atk',
+      },
+    ],
+  },
+};
+
+export interface IdeologyBonuses {
+  ideology: IdeologyId | null;
+  goldenAgeGainPct: number;
+  wonderSpeedPct: number;
+  popUnhappinessReductionPct: number;
+  wonderCulturalHappyEach: number;
+  culturalCityScience: number;
+  tallCityYieldPct: number;
+  cityFoodBonus: number;
+  buildingCityHappy: number;
+  buildingCitySciencePct: number;
+  cityProductionBonus: number;
+  newCityBonusPop: number;
+  militaryDiscountPct: number;
+  woundedEnemyAtkPct: number;
+  cavalryMoveBonus: number;
+  garrisonCityHappy: number;
+  unitStartingXp: number;
+  unitAtkPct: number;
+}
+
+export function computeIdeologyBonuses(
+  ideology: IdeologyId | null | undefined,
+  tenets: string[] | null | undefined
+): IdeologyBonuses {
+  const out: IdeologyBonuses = {
+    ideology: ideology ?? null,
+    goldenAgeGainPct: 0,
+    wonderSpeedPct: 0,
+    popUnhappinessReductionPct: 0,
+    wonderCulturalHappyEach: 0,
+    culturalCityScience: 0,
+    tallCityYieldPct: 0,
+    cityFoodBonus: 0,
+    buildingCityHappy: 0,
+    buildingCitySciencePct: 0,
+    cityProductionBonus: 0,
+    newCityBonusPop: 0,
+    militaryDiscountPct: 0,
+    woundedEnemyAtkPct: 0,
+    cavalryMoveBonus: 0,
+    garrisonCityHappy: 0,
+    unitStartingXp: 0,
+    unitAtkPct: 0,
+  };
+  if (!ideology || !Array.isArray(tenets) || tenets.length === 0) return out;
+  const has = (id: string) => tenets.includes(id);
+
+  if (ideology === 'freedom') {
+    if (has('freedom_avant_garde')) {
+      out.goldenAgeGainPct = 25;
+      out.wonderSpeedPct = 25;
+    }
+    if (has('freedom_universal_suffrage')) {
+      out.popUnhappinessReductionPct = 50;
+    }
+    if (has('freedom_creative_expression')) {
+      out.wonderCulturalHappyEach = 4;
+      out.culturalCityScience = 4;
+    }
+    if (has('freedom_civil_society')) {
+      out.tallCityYieldPct = 25;
+      out.cityFoodBonus = 2;
+    }
+  } else if (ideology === 'order') {
+    if (has('order_socialist_realism')) {
+      out.buildingCityHappy = 2;
+    }
+    if (has('order_workers_faculties')) {
+      out.buildingCitySciencePct = 25;
+    }
+    if (has('order_five_year_plan')) {
+      out.cityProductionBonus = 3;
+    }
+    if (has('order_resettlement')) {
+      out.newCityBonusPop = 2;
+    }
+  } else if (ideology === 'autocracy') {
+    if (has('autocracy_mobilization')) {
+      out.militaryDiscountPct = 33;
+    }
+    if (has('autocracy_lightning_warfare')) {
+      out.woundedEnemyAtkPct = 25;
+      out.cavalryMoveBonus = 1;
+    }
+    if (has('autocracy_police_state')) {
+      out.garrisonCityHappy = 2;
+    }
+    if (has('autocracy_total_war')) {
+      out.unitStartingXp = 15;
+      out.unitAtkPct = 15;
+    }
+  }
+
+  return out;
+}
+
+export function getIdeologyAlignment(
+  a: IdeologyId | null | undefined,
+  b: IdeologyId | null | undefined
+): 'same' | 'different' | 'neutral' {
+  if (!a || !b) return 'neutral';
+  return a === b ? 'same' : 'different';
+}
+
+export function getFactionBuiltCityCount(cities: CityData[], factionId: FactionState['id']): number {
+  return cities.filter((c) => c.owner === factionId && c.building !== null).length;
+}
+
+export function canFactionUnlockIdeology(
+  fState: FactionState | null | undefined,
+  cities: CityData[]
+): { unlocked: boolean; builtCount: number; reason: string } {
+  if (!fState) {
+    return { unlocked: false, builtCount: 0, reason: 'Invalid realm' };
+  }
+  const builtCount = getFactionBuiltCityCount(cities, fState.id);
+  const unlocked = fState.era >= 3 || builtCount >= IDEOLOGY_BUILDING_UNLOCK_COUNT;
+  return {
+    unlocked,
+    builtCount,
+    reason: unlocked
+      ? 'Ideology Unlocked'
+      : `Reach Era III or construct ${IDEOLOGY_BUILDING_UNLOCK_COUNT} City Buildings (${builtCount}/${IDEOLOGY_BUILDING_UNLOCK_COUNT})`,
+  };
+}
+
+export function getIdeologySlotCapForFaction(
+  fState: FactionState,
+  isFirstAdopter: boolean
+): number {
+  let cap = 1 + (isFirstAdopter ? 1 : 0);
+  if (fState.era >= 4) cap += 1;
+  if (fState.era >= 5) cap += 1;
+  return Math.min(4, cap);
 }

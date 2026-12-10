@@ -6,6 +6,7 @@ import {
   UnitBlueprint,
   UnitProgressionTier,
   UnitSlot,
+  WonderId,
 } from '../game/types';
 
 export interface UnitProgressionTierDef {
@@ -79,6 +80,7 @@ export interface TechNodeEffect {
   sciencePerTurnBonus?: number;
   turnHealBonus?: number;
   unlocksAscensionProject?: boolean;
+  unlocksWonder?: WonderId;
 }
 
 export interface TechNodeDef {
@@ -427,38 +429,38 @@ export const TECH_TREE_NODES: TechNodeDef[] = [
     scienceCost: 40,
     requires: [],
     iconKey: 'heritage',
-    effectSummary: ['+6 Gold/t & +6 Science/t'],
-    effect: { goldPerTurnBonus: 6, sciencePerTurnBonus: 6 },
+    effectSummary: ['Unlocks Wonder: Sunstone Monolith', '+6 Gold/t & +6 Science/t'],
+    effect: { goldPerTurnBonus: 6, sciencePerTurnBonus: 6, unlocksWonder: 'sunstone_monolith' },
     factionVariants: {
       terran: {
         name: 'Imperial Charter',
         description: 'Royal decrees unify tax collectors and garrison captains.',
-        effectSummary: ['+8 Gold/t & +5 Science/t'],
+        effectSummary: ['Unlocks Wonder: Sunstone Monolith', '+8 Gold/t & +5 Science/t'],
       },
       ironforge: {
         name: 'Clan Runelore',
         description: 'Runesmiths carve enduring wards into mountain holds.',
-        effectSummary: ['+6 Gold/t & +6 Science/t'],
+        effectSummary: ['Unlocks Wonder: Sunstone Monolith', '+6 Gold/t & +6 Science/t'],
       },
       devourer: {
         name: 'Synaptic Awakening',
         description: 'The Overmind accelerates brood adaptation.',
-        effectSummary: ['+6 Gold/t & +6 Science/t'],
+        effectSummary: ['Unlocks Wonder: Sunstone Monolith', '+6 Gold/t & +6 Science/t'],
       },
       sylvan: {
         name: 'Starlight Groves',
         description: 'Ancient elders attune forest shrines to the arcane weave.',
-        effectSummary: ['+4 Gold/t & +8 Science/t'],
+        effectSummary: ['Unlocks Wonder: Sunstone Monolith', '+4 Gold/t & +8 Science/t'],
       },
       necropolis: {
         name: 'Covenant of Ash',
         description: 'Bound liches catalog forgotten tombs and soul-ledgers.',
-        effectSummary: ['+5 Gold/t & +7 Science/t'],
+        effectSummary: ['Unlocks Wonder: Sunstone Monolith', '+5 Gold/t & +7 Science/t'],
       },
       draconic: {
         name: 'Wyrmblood Pact',
         description: 'Tribute tithes feed the dragonflight forges.',
-        effectSummary: ['+8 Gold/t & +5 Science/t'],
+        effectSummary: ['Unlocks Wonder: Sunstone Monolith', '+8 Gold/t & +5 Science/t'],
       },
     },
   },
@@ -513,8 +515,18 @@ export const TECH_TREE_NODES: TechNodeDef[] = [
     scienceCost: 85,
     requires: ['t_e1_siege'],
     iconKey: 'siege',
-    effectSummary: ['Unlocks Era II Siege', '+25 City Max HP', '+15% Siege Damage'],
-    effect: { unlocksEraUnit: 2, cityMaxHpBonus: 25, siegeAtkPct: 15 },
+    effectSummary: [
+      'Unlocks Era II Siege',
+      'Unlocks Wonder: Grand Colosseum',
+      '+25 City Max HP',
+      '+15% Siege Damage',
+    ],
+    effect: {
+      unlocksEraUnit: 2,
+      cityMaxHpBonus: 25,
+      siegeAtkPct: 15,
+      unlocksWonder: 'grand_colosseum',
+    },
   },
   {
     id: 't_e2_economy',
@@ -657,8 +669,12 @@ export const TECH_TREE_NODES: TechNodeDef[] = [
     scienceCost: 135,
     requires: ['t_e2_economy'],
     iconKey: 'economy',
-    effectSummary: ['Unlocks Bank Building (+22 Gold/t, +6 Sci/t)', '+10 Kingdom Gold/t'],
-    effect: { unlocksBuilding: 'bank', goldPerTurnBonus: 10 },
+    effectSummary: [
+      'Unlocks Bank Building (+22 Gold/t, +6 Sci/t)',
+      'Unlocks Wonder: Golden Bazaar',
+      '+10 Kingdom Gold/t',
+    ],
+    effect: { unlocksBuilding: 'bank', goldPerTurnBonus: 10, unlocksWonder: 'golden_bazaar' },
   },
   {
     id: 't_e3_logistics',
@@ -782,8 +798,12 @@ export const TECH_TREE_NODES: TechNodeDef[] = [
     scienceCost: 210,
     requires: ['t_e3_economy'],
     iconKey: 'economy',
-    effectSummary: ['Unlocks Academy Building (+24 Sci/t, +10 Gold/t)', '+12 Kingdom Science/t'],
-    effect: { unlocksBuilding: 'academy', sciencePerTurnBonus: 12 },
+    effectSummary: [
+      'Unlocks Academy Building (+24 Sci/t, +10 Gold/t)',
+      'Unlocks Wonder: Aether Spire',
+      '+12 Kingdom Science/t',
+    ],
+    effect: { unlocksBuilding: 'academy', sciencePerTurnBonus: 12, unlocksWonder: 'aether_spire' },
   },
   {
     id: 't_e4_logistics',
@@ -908,12 +928,14 @@ export const TECH_TREE_NODES: TechNodeDef[] = [
     iconKey: 'heritage',
     effectSummary: [
       'Unlocks Arcane Ascension Monument (Science Victory)',
+      'Unlocks Wonder: Crown of Thalmorin',
       '+25% All Attack',
       '+6 All Defense',
       '+15% City Defense',
     ],
     effect: {
       unlocksAscensionProject: true,
+      unlocksWonder: 'crown_of_thalmorin',
       meleeAtkPct: 25,
       rangedAtkPct: 25,
       cavalryAtkPct: 25,

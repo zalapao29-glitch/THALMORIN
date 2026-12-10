@@ -1,7 +1,8 @@
 import { getDifficultyConfig } from '../data/difficulty';
-import { computeDoctrineBonuses } from '../data/doctrines';
+import { computeDoctrineBonuses, computeIdeologyBonuses } from '../data/doctrines';
 import { CITY_BUILDINGS, getResolvedTechNode } from '../data/techTreeData';
 import { WONDER_BY_ID } from '../data/wonders';
+import { getFactionHappinessSummaryFromParts } from './citySystem';
 import { computeTechBonuses, FACTIONS, getEffectiveBlueprint } from './factions';
 import {
   areUnitsAllied,
@@ -244,8 +245,8 @@ export function getUnitBlueprintForUnit(
   if (unit.isRogue) {
     return {
       slot: 'melee',
-      name: 'Rogue Bandit',
-      roleLabel: 'Outlaw Raider',
+      name: unit.isRebel ? 'Rebel Insurgent' : 'Rogue Bandit',
+      roleLabel: unit.isRebel ? 'Civil War Rebel' : 'Outlaw Raider',
       isRanged: false,
       maxHp: unit.maxHp,
       attack: unit.attack,
@@ -371,6 +372,20 @@ export function calculateCombatPreview(
   const attackerDoc = attackerFState
     ? computeDoctrineBonuses(attackerFState.doctrine, attackerFState.era)
     : null;
+  const attackerIdeology = attackerFState
+    ? computeIdeologyBonuses(attackerFState.ideology, attackerFState.ideologyTenets)
+    : null;
+  const attackerHap =
+    !attacker.isRogue && attackerFState
+      ? getFactionHappinessSummaryFromParts(
+          world.grid,
+          world.cities,
+          attacker.factionId,
+          attackerFState,
+          world.wonders,
+          world.units
+        )
+      : null;
   const attackerWonders = !attacker.isRogue
     ? computeFactionWonderBonuses(world.wonders, attacker.factionId)
     : null;
@@ -415,6 +430,20 @@ export function calculateCombatPreview(
     const defenderDoc = defenderFState
       ? computeDoctrineBonuses(defenderFState.doctrine, defenderFState.era)
       : null;
+    const defenderIdeology = defenderFState
+      ? computeIdeologyBonuses(defenderFState.ideology, defenderFState.ideologyTenets)
+      : null;
+    const defenderHap =
+      !defender.isRogue && defenderFState
+        ? getFactionHappinessSummaryFromParts(
+            world.grid,
+            world.cities,
+            defender.factionId,
+            defenderFState,
+            world.wonders,
+            world.units
+          )
+        : null;
     const defenderWonders = !defender.isRogue
       ? computeFactionWonderBonuses(world.wonders, defender.factionId)
       : null;
@@ -495,6 +524,34 @@ export function calculateCombatPreview(
       rawAtk *= 1.25;
       modifiers.push({ label: 'Deep Runeforge', valueText: '+25% Atk', kind: 'positive' });
     }
+    if (attackerIdeology && attackerIdeology.unitAtkPct > 0) {
+      rawAtk *= 1 + attackerIdeology.unitAtkPct / 100;
+      modifiers.push({
+        label: 'Autocracy: Total War',
+        valueText: `+${attackerIdeology.unitAtkPct}% Atk`,
+        kind: 'positive',
+      });
+    }
+    if (
+      attackerIdeology &&
+      attackerIdeology.woundedEnemyAtkPct > 0 &&
+      defender.hp < defender.maxHp
+    ) {
+      rawAtk *= 1 + attackerIdeology.woundedEnemyAtkPct / 100;
+      modifiers.push({
+        label: 'Lightning Warfare',
+        valueText: `+${attackerIdeology.woundedEnemyAtkPct}% vs Wounded`,
+        kind: 'positive',
+      });
+    }
+    if (attackerHap && attackerHap.combatPenaltyPct > 0) {
+      rawAtk *= Math.max(0.25, 1 - attackerHap.combatPenaltyPct / 100);
+      modifiers.push({
+        label: attackerHap.unhappyTier === 3 ? 'Empire Revolt' : 'Very Unhappy',
+        valueText: `-${attackerHap.combatPenaltyPct}% Combat`,
+        kind: 'negative',
+      });
+    }
     if (attackerAiCombatPct > 0) {
       rawAtk *= 1 + attackerAiCombatPct / 100;
       modifiers.push({
@@ -569,9 +626,20 @@ export function calculateCombatPreview(
     const wonderDefMult = 1 + (defenderWonders?.unitDefenseMult ?? 0);
     const wonderDefFlat = defenderWonders?.unitDefenseFlat ?? 0;
     const defenderAiDefMult = 1 + defenderAiCombatPct / 100;
+    const defenderHappyMult =
+      defenderHap && defenderHap.combatPenaltyPct > 0
+        ? Math.max(0.25, 1 - defenderHap.combatPenaltyPct / 100)
+        : 1;
+    if (defenderHap && defenderHap.combatPenaltyPct > 0) {
+      modifiers.push({
+        label: 'Target Unhappy',
+        valueText: `-${defenderHap.combatPenaltyPct}% Str`,
+        kind: 'positive',
+      });
+    }
     const terrainMult = Math.max(0.25, 1 + terrainDefensePct / 100);
     const totalRawDef =
-      (defender.defense * wonderDefMult * defenderAiDefMult +
+      (defender.defense * wonderDefMult * defenderAiDefMult * defenderHappyMult +
         wonderDefFlat +
         fortifiedDefBonus +
         cityGarrisonBonus +
@@ -615,18 +683,27 @@ export function calculateCombatPreview(
       const atkTile = world.grid[attacker.row][attacker.col];
       const atkTerrainPct = getTerrainDefensePct(atkTile.terrain);
       const atkTerrainDef = getTerrainDefenseBonus(atkTile.terrain);
+      const defenderIdeologyAtkMult = 1 + (defenderIdeology?.unitAtkPct ?? 0) / 100;
       const rawCounter =
         defender.attack *
         0.55 *
         (1 + defender.veterancy * 0.1) *
         (1 + (defenderWonders?.unitAttackMult ?? 0)) *
-        defenderAiDefMult;
+        defenderAiDefMult *
+        defenderIdeologyAtkMult *
+        defenderHappyMult;
       const atkWonderMult = 1 + (attackerWonders?.unitDefenseMult ?? 0);
       const atkWonderFlat = attackerWonders?.unitDefenseFlat ?? 0;
       const atkAiDefMult = 1 + attackerAiCombatPct / 100;
+      const atkHappyMult =
+        attackerHap && attackerHap.combatPenaltyPct > 0
+          ? Math.max(0.25, 1 - attackerHap.combatPenaltyPct / 100)
+          : 1;
       const atkTerrainMult = Math.max(0.25, 1 + atkTerrainPct / 100);
       const atkDefTotal =
-        (attacker.defense * atkWonderMult * atkAiDefMult + atkWonderFlat + atkTerrainDef) *
+        (attacker.defense * atkWonderMult * atkAiDefMult * atkHappyMult +
+          atkWonderFlat +
+          atkTerrainDef) *
         atkTerrainMult;
       const atkMit = 100 / (100 + Math.max(0, atkDefTotal));
       counterDmg = Math.max(5, Math.round(rawCounter * atkMit));
@@ -721,6 +798,34 @@ export function calculateCombatPreview(
     if (hasIronforgeRuneforgeBonus) {
       rawAtk *= 1.25;
       modifiers.push({ label: 'Deep Runeforge', valueText: '+25% Atk', kind: 'positive' });
+    }
+    if (attackerIdeology && attackerIdeology.unitAtkPct > 0) {
+      rawAtk *= 1 + attackerIdeology.unitAtkPct / 100;
+      modifiers.push({
+        label: 'Autocracy: Total War',
+        valueText: `+${attackerIdeology.unitAtkPct}% Atk`,
+        kind: 'positive',
+      });
+    }
+    if (
+      attackerIdeology &&
+      attackerIdeology.woundedEnemyAtkPct > 0 &&
+      targetCity.hp < targetCity.maxHp
+    ) {
+      rawAtk *= 1 + attackerIdeology.woundedEnemyAtkPct / 100;
+      modifiers.push({
+        label: 'Lightning Warfare',
+        valueText: `+${attackerIdeology.woundedEnemyAtkPct}% vs Damaged`,
+        kind: 'positive',
+      });
+    }
+    if (attackerHap && attackerHap.combatPenaltyPct > 0) {
+      rawAtk *= Math.max(0.25, 1 - attackerHap.combatPenaltyPct / 100);
+      modifiers.push({
+        label: attackerHap.unhappyTier === 3 ? 'Empire Revolt' : 'Very Unhappy',
+        valueText: `-${attackerHap.combatPenaltyPct}% Combat`,
+        kind: 'negative',
+      });
     }
     if (attackerAiCombatPct > 0) {
       rawAtk *= 1 + attackerAiCombatPct / 100;
@@ -829,6 +934,34 @@ export function calculateCombatPreview(
         label: 'Siege vs Rift',
         valueText: `+${Math.round((sMult - 1) * 100)}% Atk`,
         kind: 'positive',
+      });
+    }
+    if (attackerIdeology && attackerIdeology.unitAtkPct > 0) {
+      rawAtk *= 1 + attackerIdeology.unitAtkPct / 100;
+      modifiers.push({
+        label: 'Autocracy: Total War',
+        valueText: `+${attackerIdeology.unitAtkPct}% Atk`,
+        kind: 'positive',
+      });
+    }
+    if (
+      attackerIdeology &&
+      attackerIdeology.woundedEnemyAtkPct > 0 &&
+      targetRift.hp < targetRift.maxHp
+    ) {
+      rawAtk *= 1 + attackerIdeology.woundedEnemyAtkPct / 100;
+      modifiers.push({
+        label: 'Lightning Warfare',
+        valueText: `+${attackerIdeology.woundedEnemyAtkPct}% vs Damaged`,
+        kind: 'positive',
+      });
+    }
+    if (attackerHap && attackerHap.combatPenaltyPct > 0) {
+      rawAtk *= Math.max(0.25, 1 - attackerHap.combatPenaltyPct / 100);
+      modifiers.push({
+        label: attackerHap.unhappyTier === 3 ? 'Empire Revolt' : 'Very Unhappy',
+        valueText: `-${attackerHap.combatPenaltyPct}% Combat`,
+        kind: 'negative',
       });
     }
     if (attackerAiCombatPct > 0) {
@@ -1018,6 +1151,7 @@ export function plunderTraderOnHex(
   attacker.row = targetRow;
   attacker.movesLeft = 0;
   attacker.hasAttacked = true;
+  attacker.hasSkipped = true;
   attacker.isFortified = false;
 
   if (!attacker.isRogue) {
@@ -1064,6 +1198,7 @@ export function resolveUnitAttack(
 
   attacker.hasAttacked = true;
   attacker.movesLeft = 0;
+  attacker.hasSkipped = true;
   attacker.isFortified = false;
 
   const attackerFState = attacker.isRogue ? null : world.factions[attacker.factionId];
@@ -1284,7 +1419,11 @@ export function resolveUnitAttack(
         world.factions[prevOwner].gold += refund;
         targetCity.activeWonder = null;
       }
+      if (!targetCity.originalOwner && prevOwner) {
+        targetCity.originalOwner = prevOwner;
+      }
       targetCity.owner = attacker.factionId;
+      targetCity.hasCourthouse = targetCity.originalOwner === attacker.factionId;
       targetCity.hp = Math.round(targetCity.maxHp * 0.65);
       hooks.transferCityTerritoryOwnership(world, targetCity, attacker.factionId);
       for (const w of world.wonders ?? []) {

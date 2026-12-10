@@ -87,3 +87,29 @@
     inset 0 2px 12px rgba(242, 210, 138, 0.42),
     0 0 26px rgba(197, 155, 73, 0.45);
 }
+
+/* Slim Dark-Gold Horizontal Scrollbar for Civ-style Tech Tree */
+.tech-tree-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #b58d3d #0b0e14;
+}
+
+.tech-tree-scroll::-webkit-scrollbar {
+  height: 8px;
+  width: 0px;
+}
+
+.tech-tree-scroll::-webkit-scrollbar-track {
+  background: #0a0d12;
+  border-top: 1px solid #2a2316;
+}
+
+.tech-tree-scroll::-webkit-scrollbar-thumb {
+  background: linear-gradient(90deg, #8c6b32 0%, #d4ac59 50%, #8c6b32 100%);
+  border-radius: 9999px;
+  border: 1px solid #3a2d16;
+}
+
+.tech-tree-scroll::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(90deg, #b3893f 0%, #f2d28a 50%, #b3893f 100%);
+}

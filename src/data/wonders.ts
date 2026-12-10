@@ -10,6 +10,7 @@ export type WonderId =
 export interface WonderDef {
   id: WonderId;
   era: Era;
+  requiredTechId: string;
   name: string;
   tagline: string;
   goldCost: number;
@@ -33,6 +34,7 @@ export const WORLD_WONDERS: WonderDef[] = [
   {
     id: 'sunstone_monolith',
     era: 1,
+    requiredTechId: 't_e1_heritage',
     name: 'Sunstone Monolith',
     tagline: 'Ancient solar obelisk anchoring dawn-age arcane scholarship',
     goldCost: 180,
@@ -58,6 +60,7 @@ export const WORLD_WONDERS: WonderDef[] = [
   {
     id: 'grand_colosseum',
     era: 2,
+    requiredTechId: 't_e2_siege',
     name: 'Grand Colosseum',
     tagline: 'Monumental arena forging fearless champions & civic morale',
     goldCost: 260,
@@ -83,6 +86,7 @@ export const WORLD_WONDERS: WonderDef[] = [
   {
     id: 'golden_bazaar',
     era: 3,
+    requiredTechId: 't_e3_economy',
     name: 'Golden Bazaar',
     tagline: 'Sovereign emporium linking every caravan & sea lane of the realm',
     goldCost: 340,
@@ -108,6 +112,7 @@ export const WORLD_WONDERS: WonderDef[] = [
   {
     id: 'aether_spire',
     era: 4,
+    requiredTechId: 't_e4_economy',
     name: 'Aether Spire',
     tagline: 'Astral observatory piercing the veil with arcana and far-sight',
     goldCost: 420,
@@ -133,6 +138,7 @@ export const WORLD_WONDERS: WonderDef[] = [
   {
     id: 'crown_of_thalmorin',
     era: 5,
+    requiredTechId: 't_e5_heritage',
     name: 'Crown of Thalmorin',
     tagline: 'Supreme bastion uniting imperial might, wisdom, and prosperity',
     goldCost: 540,
@@ -167,4 +173,12 @@ export const WONDER_BY_ID: Record<WonderId, WonderDef> = WORLD_WONDERS.reduce(
 
 export function getWonderForEra(era: Era): WonderDef {
   return WORLD_WONDERS.find((w) => w.era === era) ?? WORLD_WONDERS[0];
+}
+
+export function getWondersForTech(techId: string): WonderDef[] {
+  return WORLD_WONDERS.filter((w) => w.requiredTechId === techId);
+}
+
+export function getWonderForTech(techId: string): WonderDef | null {
+  return WORLD_WONDERS.find((w) => w.requiredTechId === techId) ?? null;
 }

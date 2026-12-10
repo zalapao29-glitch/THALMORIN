@@ -184,6 +184,7 @@ export interface CityData {
   activeWonder?: ActiveWonderProject | null;
   isCapital: boolean;
   originalOwner?: FactionId | null;
+  hasCourthouse?: boolean;
   cityFocus?: CityFocus;
   lockedCitizenKeys?: string[];
   workedTileKeys?: string[];
@@ -244,6 +245,7 @@ export interface UnitInstance {
   id: string;
   factionId: FactionId;
   isRogue?: boolean;
+  isRebel?: boolean;
   isVoid?: boolean;
   voidTier?: 'fiend' | 'dreadlord';
   era?: Era;
@@ -267,6 +269,7 @@ export interface UnitInstance {
   isCivilian?: boolean;
   chargesLeft?: number;
   isFortified?: boolean;
+  hasSkipped?: boolean;
   rooted?: boolean;
   abilityCooldown?: number;
   atkTrainingMult?: number;
@@ -286,6 +289,10 @@ export interface TradeRoute {
   direction: 1 | -1;
   goldPerTurn: number;
   sciencePerTurn: number;
+  tradeScienceYield?: number;
+  targetSciencePerTurn?: number;
+  techDiffCount?: number;
+  senderAheadCount?: number;
   foodPerTurn: number;
   productionPerTurn: number;
   distance: number;
@@ -311,6 +318,8 @@ export type DoctrineId =
 
 export type DoctrineTier = 0 | 1 | 2 | 3;
 
+export type IdeologyId = 'freedom' | 'order' | 'autocracy';
+
 export interface FactionState {
   id: FactionId;
   isPlayer: boolean;
@@ -322,6 +331,9 @@ export interface FactionState {
   activeTechProgress: number;
   researchedTechIds: string[];
   doctrine: DoctrineId | null;
+  ideology?: IdeologyId | null;
+  ideologyTenets?: string[];
+  freeIdeologyTenets?: number;
   kills: number;
   citiesCaptured: number;
   citiesFounded: number;
@@ -363,7 +375,9 @@ export type GlobalAnnouncementKind =
   | 'rift_sealed'
   | 'crisis_resolved'
   | 'denouncement'
-  | 'coalition_formed';
+  | 'coalition_formed'
+  | 'rebel_uprising'
+  | 'ideology_adopted';
 
 export interface GlobalAnnouncement {
   id: string;
@@ -454,6 +468,7 @@ export interface WorldState {
   units: UnitInstance[];
   tradeRoutes: TradeRoute[];
   wonders: CompletedWonderRecord[];
+  adoptedIdeologies?: IdeologyId[];
   crisis: EndgameCrisisState;
   factions: Record<FactionId, FactionState>;
   visibility: Partial<Record<FactionId, VisibilityState[][]>>;

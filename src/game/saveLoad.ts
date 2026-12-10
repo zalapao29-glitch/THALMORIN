@@ -89,12 +89,47 @@ export function getAutoSaveSummary(): SaveMetadata | null {
   }
 }
 
+function normalizeSavedCampaign(saved: SavedCampaign): SavedCampaign {
+  const world = saved.world;
+  if (!Array.isArray(world.adoptedIdeologies)) {
+    world.adoptedIdeologies = [];
+  }
+  if (world.factions) {
+    for (const fState of Object.values(world.factions)) {
+      if (!fState) continue;
+      if (fState.ideology === undefined) fState.ideology = null;
+      if (!Array.isArray(fState.ideologyTenets)) fState.ideologyTenets = [];
+      if (typeof fState.freeIdeologyTenets !== 'number') fState.freeIdeologyTenets = 0;
+      if (fState.ideology && !world.adoptedIdeologies.includes(fState.ideology)) {
+        world.adoptedIdeologies.push(fState.ideology);
+      }
+    }
+  }
+  for (const city of world.cities) {
+    if (city.owner && !city.originalOwner) {
+      city.originalOwner = city.owner;
+    }
+    if (typeof city.hasCourthouse !== 'boolean') {
+      city.hasCourthouse = !city.owner || city.originalOwner === city.owner;
+    }
+  }
+  if (Array.isArray(world.tradeRoutes)) {
+    for (const route of world.tradeRoutes) {
+      if (typeof route.tradeScienceYield !== 'number') route.tradeScienceYield = 0;
+      if (typeof route.targetSciencePerTurn !== 'number') route.targetSciencePerTurn = 0;
+      if (typeof route.techDiffCount !== 'number') route.techDiffCount = 0;
+      if (typeof route.senderAheadCount !== 'number') route.senderAheadCount = 0;
+    }
+  }
+  return saved;
+}
+
 export function loadAutoCampaign(): SavedCampaign | null {
   try {
     const raw = window.localStorage.getItem(AUTO_SAVE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as unknown;
-    return isValidSavedCampaign(parsed) ? parsed : null;
+    return isValidSavedCampaign(parsed) ? normalizeSavedCampaign(parsed) : null;
   } catch {
     return null;
   }
@@ -154,7 +189,7 @@ export function saveToManualSlot(slotIdx: number, world: WorldState): SaveMetada
 export function loadFromManualSlot(slotIdx: number): SavedCampaign | null {
   if (slotIdx < 0 || slotIdx >= MAX_MANUAL_SLOTS) return null;
   const slots = readManualSlotArray();
-  return slots[slotIdx] ?? null;
+  return slots[slotIdx] ? normalizeSavedCampaign(slots[slotIdx]!) : null;
 }
 
 export function deleteManualSlot(slotIdx: number): boolean {

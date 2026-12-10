@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { getDifficultyConfig } from '../data/difficulty';
-import { DOCTRINES, getDoctrineTierForEra } from '../data/doctrines';
+import { DOCTRINES, getDoctrineTierForEra, IDEOLOGIES } from '../data/doctrines';
 import {
   CRISIS_COMMON_THREAT_BONUS,
   getDiplomaticRelationship,
@@ -85,9 +85,9 @@ export function DiplomacyModal({
           </button>
         </div>
 
-        {/* Player Doctrine Alignment & Difficulty Summary */}
+        {/* Player Doctrine & Ideology Alignment Summary */}
         <div className="px-4 py-2 sm:px-5 bg-[#11151d] border-b border-[#3a3122] flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
-          <div className="flex items-center gap-2 text-[#d6cbb3]">
+          <div className="flex items-center gap-2 text-[#d6cbb3] flex-wrap">
             <Crown className="w-3.5 h-3.5 text-[#e2be73] shrink-0" />
             {playerState.doctrine ? (
               <span>
@@ -105,6 +105,17 @@ export function DiplomacyModal({
                   ? 'Adopt a Doctrine to gain +30 Relations & +35% Trade with Kindred realms.'
                   : 'Doctrines unlock in Era II (+30 Kindred Relations / -25 Opposing).'}
               </span>
+            )}
+            {playerState.ideology && (
+              <>
+                <span className="text-[#6b7280]" aria-hidden="true">·</span>
+                <span>
+                  Ideology:{' '}
+                  <strong style={{ color: IDEOLOGIES[playerState.ideology].accentHex }}>
+                    {IDEOLOGIES[playerState.ideology].name}
+                  </strong>
+                </span>
+              </>
             )}
           </div>
 
@@ -209,8 +220,9 @@ export function DiplomacyModal({
 
             const isAtWar = rel.status === 'war';
             const strengthLabel = getRelativeStrengthLabel(world, world.playerFaction, fid);
-            const relSummary = getDiplomaticRelationship(world, world.playerFaction, fid);
+            const relSummary = getDiplomaticRelationship(world, fid, world.playerFaction);
             const docDef = fState.doctrine ? DOCTRINES[fState.doctrine] : null;
+            const ideoDef = fState.ideology ? IDEOLOGIES[fState.ideology] : null;
             const docTier = fState.doctrine ? getDoctrineTierForEra(fState.era) : 0;
             const tierLabel = docTier === 1 ? 'I' : docTier === 2 ? 'II' : docTier === 3 ? 'III' : '';
             const peaceTerms = isAtWar
@@ -303,7 +315,7 @@ export function DiplomacyModal({
                           title={fDef.personality.summary}
                           className="text-[#d6cbb3] font-sans font-semibold"
                         >
-                          {fDef.personality.archetype}
+                          {fDef.personality.title}
                         </span>
                       </div>
 
@@ -326,6 +338,19 @@ export function DiplomacyModal({
                         ) : (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs text-[10px] font-display uppercase tracking-wider border border-[#2d3542] bg-[#0c1017] text-[#64748b]">
                             No Doctrine
+                          </span>
+                        )}
+
+                        {ideoDef && (
+                          <span
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs text-[10px] font-display font-bold uppercase tracking-wider border"
+                            style={{
+                              borderColor: ideoDef.borderHex,
+                              backgroundColor: ideoDef.surfaceHex,
+                              color: ideoDef.accentHex,
+                            }}
+                          >
+                            <span>{ideoDef.name}</span>
                           </span>
                         )}
 
@@ -363,6 +388,16 @@ export function DiplomacyModal({
                         {relSummary.doctrineAlignment === 'opposed' && (
                           <span className="text-[11px] font-semibold text-[#fca5a5]">
                             -25 Opposing Doctrine
+                          </span>
+                        )}
+                        {relSummary.ideologyAlignment === 'same' && (
+                          <span className="text-[11px] font-semibold text-[#7dd3fc]">
+                            +25 Brothers in Ideology
+                          </span>
+                        )}
+                        {relSummary.ideologyAlignment === 'different' && (
+                          <span className="text-[11px] font-semibold text-[#fda4af]">
+                            -35 Ideological Rival
                           </span>
                         )}
                         {crisisActive && (

@@ -34,6 +34,10 @@ class SoundEngine {
     soundEffects.playConstructionCompleteFanfare();
   }
 
+  public playWonderComplete() {
+    soundEffects.playWonderCompletedFanfare();
+  }
+
   public playTechResearched() {
     soundEffects.playTechResearchedFanfare();
   }

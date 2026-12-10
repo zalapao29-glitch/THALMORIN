@@ -1,5 +1,6 @@
+import { computeDoctrineBonuses, computeIdeologyBonuses, IDEOLOGIES } from '../data/doctrines';
 import { CITY_BUILDINGS } from '../data/techTreeData';
-import { getNeighbors, GRID_COLS, GRID_ROWS, hexDistance, hexKey } from './hexMath';
+import { getNeighbors, GRID_COLS, GRID_ROWS, hexDistance, hexKey, isCivilianUnit } from './hexMath';
 import {
   CityBuildingId,
   CityData,
@@ -527,15 +528,23 @@ export interface HappinessSourceLine {
   delta: number;
 }
 
+export type UnhappinessTier = 0 | 1 | 2 | 3;
+
 export interface FactionHappinessSummary {
   netHappiness: number;
   isUnhappy: boolean;
+  unhappyTier: UnhappinessTier;
+  unhappyLabel: string;
   goldenAgePoints: number;
   goldenAgeTarget: number;
   goldenAgeTurns: number;
   isGoldenAge: boolean;
   growthPenaltyPct: number;
   productionPenaltyPct: number;
+  canTrainSettlers: boolean;
+  combatPenaltyPct: number;
+  rebelRisk: boolean;
+  occupiedCitiesCount: number;
   goldenAgeGoldBonusPct: number;
   goldenAgeProductionBonusPct: number;
   sources: HappinessSourceLine[];
@@ -543,38 +552,92 @@ export interface FactionHappinessSummary {
 
 export const GOLDEN_AGE_TARGET_POINTS = 100;
 export const GOLDEN_AGE_DURATION_TURNS = 10;
+export const COURTHOUSE_GOLD_COST = 80;
+
+export function isCityOccupiedUnpacified(city: CityData, factionId: FactionId): boolean {
+  return Boolean(
+    city.owner === factionId &&
+      city.originalOwner &&
+      city.originalOwner !== factionId &&
+      !city.hasCourthouse &&
+      city.building !== 'grand_citadel'
+  );
+}
 
 export function getFactionHappinessSummaryFromParts(
   grid: HexTile[][],
   cities: CityData[],
   factionId: FactionId,
   fState?: FactionState | null,
-  wonders?: CompletedWonderRecord[]
+  wonders?: CompletedWonderRecord[],
+  units?: UnitInstance[]
 ): FactionHappinessSummary {
   const ownedCities = cities.filter((c) => c.owner === factionId);
   const resSummary = getFactionResourceSummaryFromParts(grid, [], factionId);
+  const ideologyBonuses = computeIdeologyBonuses(fState?.ideology, fState?.ideologyTenets);
 
   const sources: HappinessSourceLine[] = [];
   let net = 0;
+  let occupiedCitiesCount = 0;
 
   if (ownedCities.length > 0) {
     net += 10;
     sources.push({ label: 'Realm Stability', delta: 10 });
 
-    const cityPenalty = -ownedCities.length * 3;
-    net += cityPenalty;
-    sources.push({
-      label: `Cities (${ownedCities.length})`,
-      delta: cityPenalty,
-    });
+    let normalCities = 0;
+    let normalPop = 0;
+    let occupiedPop = 0;
 
-    const totalPop = ownedCities.reduce((sum, c) => sum + (c.population ?? 1), 0);
-    const popPenalty = -totalPop;
-    net += popPenalty;
-    sources.push({
-      label: `Population (${totalPop})`,
-      delta: popPenalty,
-    });
+    for (const c of ownedCities) {
+      const pop = c.population ?? 1;
+      if (isCityOccupiedUnpacified(c, factionId)) {
+        occupiedCitiesCount += 1;
+        occupiedPop += pop;
+      } else {
+        normalCities += 1;
+        normalPop += pop;
+      }
+    }
+
+    if (normalCities > 0) {
+      const cityPenalty = -normalCities * 3;
+      net += cityPenalty;
+      sources.push({
+        label: `Cities (${normalCities} × -3)`,
+        delta: cityPenalty,
+      });
+    }
+
+    if (occupiedCitiesCount > 0) {
+      const occCityPenalty = -occupiedCitiesCount * 5;
+      net += occCityPenalty;
+      sources.push({
+        label: `Occupied Cities (${occupiedCitiesCount} × -5)`,
+        delta: occCityPenalty,
+      });
+    }
+
+    const rawNormalPopPenalty = normalPop * 1;
+    const rawOccupiedPopPenalty = occupiedPop * 1.34;
+    let totalPopPenalty = Math.round(rawNormalPopPenalty + rawOccupiedPopPenalty);
+    if (ideologyBonuses.popUnhappinessReductionPct > 0 && totalPopPenalty > 0) {
+      const reduced = Math.floor(
+        totalPopPenalty * (1 - ideologyBonuses.popUnhappinessReductionPct / 100)
+      );
+      totalPopPenalty = reduced;
+    }
+    if (totalPopPenalty > 0) {
+      net -= totalPopPenalty;
+      sources.push({
+        label:
+          ideologyBonuses.popUnhappinessReductionPct > 0
+            ? `Population (${normalPop + occupiedPop}, -${ideologyBonuses.popUnhappinessReductionPct}% Suffrage)`
+            : occupiedPop > 0
+            ? `Population (${normalPop} + ${occupiedPop} Occupied)`
+            : `Population (${normalPop})`,
+        delta: -totalPopPenalty,
+      });
+    }
   } else {
     net += 8;
     sources.push({ label: 'Nomadic Warband', delta: 8 });
@@ -584,7 +647,7 @@ export function getFactionHappinessSummaryFromParts(
     const luxBonus = resSummary.uniqueLuxuryCount * 4;
     net += luxBonus;
     sources.push({
-      label: `Luxury Resources (${resSummary.uniqueLuxuryCount} unique)`,
+      label: `Luxury Resources (${resSummary.uniqueLuxuryCount} unique × +4)`,
       delta: luxBonus,
     });
   }
@@ -601,8 +664,10 @@ export function getFactionHappinessSummaryFromParts(
   }
 
   let wonderHappiness = 0;
+  let ownedWonderCount = 0;
   for (const w of wonders ?? []) {
     if (w.owner !== factionId) continue;
+    ownedWonderCount += 1;
     if (w.wonderId === 'grand_colosseum') wonderHappiness += 6;
     else if (w.wonderId === 'crown_of_thalmorin') wonderHappiness += 4;
     else if (w.wonderId === 'golden_bazaar') wonderHappiness += 3;
@@ -612,20 +677,107 @@ export function getFactionHappinessSummaryFromParts(
     sources.push({ label: 'World Wonders', delta: wonderHappiness });
   }
 
+  if (fState?.doctrine) {
+    const docHappy = computeDoctrineBonuses(fState.doctrine, fState.era).happinessBonus;
+    if (docHappy > 0) {
+      net += docHappy;
+      sources.push({ label: 'Kingdom Doctrine', delta: docHappy });
+    }
+  }
+
+  if (fState?.ideology) {
+    let ideologyHappy = 0;
+    if (ideologyBonuses.wonderCulturalHappyEach > 0) {
+      const culturalBuildingCount = ownedCities.filter(
+        (c) =>
+          c.building === 'library' ||
+          c.building === 'academy' ||
+          c.building === 'moonwell_sanctuary'
+      ).length;
+      ideologyHappy +=
+        (ownedWonderCount + culturalBuildingCount) * ideologyBonuses.wonderCulturalHappyEach;
+    }
+    if (ideologyBonuses.buildingCityHappy > 0) {
+      const builtCities = ownedCities.filter((c) => c.building !== null).length;
+      ideologyHappy += builtCities * ideologyBonuses.buildingCityHappy;
+    }
+    if (ideologyBonuses.garrisonCityHappy > 0) {
+      const fortifiedCities = ownedCities.filter((c) => {
+        if (c.defenseLevel >= 2 || c.building === 'grand_citadel' || c.building === 'grand_foundry') {
+          return true;
+        }
+        return Boolean(
+          units?.some(
+            (u) =>
+              !u.isRogue &&
+              u.factionId === factionId &&
+              u.hp > 0 &&
+              !isCivilianUnit(u) &&
+              u.col === c.col &&
+              u.row === c.row
+          )
+        );
+      }).length;
+      ideologyHappy += fortifiedCities * ideologyBonuses.garrisonCityHappy;
+    }
+    if (ideologyHappy > 0) {
+      net += ideologyHappy;
+      sources.push({
+        label: `${IDEOLOGIES[fState.ideology].name} Tenets`,
+        delta: ideologyHappy,
+      });
+    }
+  }
+
   const goldenAgeTurns = fState?.goldenAgeTurns ?? 0;
   const goldenAgePoints = fState?.goldenAgePoints ?? 0;
   const isGoldenAge = goldenAgeTurns > 0;
   const isUnhappy = net < 0;
 
+  let unhappyTier: UnhappinessTier = 0;
+  let unhappyLabel = 'Content';
+  let growthPenaltyPct = 0;
+  let productionPenaltyPct = 0;
+  let canTrainSettlers = true;
+  let combatPenaltyPct = 0;
+  let rebelRisk = false;
+
+  if (net <= -20) {
+    unhappyTier = 3;
+    growthPenaltyPct = 75;
+    productionPenaltyPct = 50;
+    canTrainSettlers = false;
+    combatPenaltyPct = Math.min(75, Math.abs(net) * 2);
+    rebelRisk = true;
+    unhappyLabel = `Tier 3 Revolt (-75% Growth, -50% Prod, No Settlers, -${combatPenaltyPct}% Combat, Rebels Spawning)`;
+  } else if (net <= -10) {
+    unhappyTier = 2;
+    growthPenaltyPct = 75;
+    productionPenaltyPct = 50;
+    canTrainSettlers = false;
+    combatPenaltyPct = Math.min(75, Math.abs(net) * 2);
+    unhappyLabel = `Tier 2 Very Unhappy (-75% Growth, -50% Prod, No Settlers, -${combatPenaltyPct}% Combat)`;
+  } else if (net <= -1) {
+    unhappyTier = 1;
+    growthPenaltyPct = 75;
+    unhappyLabel = 'Tier 1 Unhappy (-75% City Food Growth)';
+  }
+
   return {
     netHappiness: net,
     isUnhappy,
+    unhappyTier,
+    unhappyLabel,
     goldenAgePoints,
     goldenAgeTarget: GOLDEN_AGE_TARGET_POINTS,
     goldenAgeTurns,
     isGoldenAge,
-    growthPenaltyPct: isUnhappy ? 33 : 0,
-    productionPenaltyPct: isUnhappy ? 33 : 0,
+    growthPenaltyPct,
+    productionPenaltyPct,
+    canTrainSettlers,
+    combatPenaltyPct,
+    rebelRisk,
+    occupiedCitiesCount,
     goldenAgeGoldBonusPct: isGoldenAge ? 20 : 0,
     goldenAgeProductionBonusPct: isGoldenAge ? 20 : 0,
     sources,
@@ -641,7 +793,8 @@ export function getFactionHappinessSummary(
     world.cities,
     factionId,
     world.factions[factionId],
-    world.wonders
+    world.wonders,
+    world.units
   );
 }
 

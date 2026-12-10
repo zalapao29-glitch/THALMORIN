@@ -96,7 +96,24 @@ export function TradeRouteModal({
                 ) : (
                   <>
                     <span className="text-[#facc15]">+{activeRoute.goldPerTurn} Gold/t</span>
-                    <span className="text-[#7dd3fc]">+{activeRoute.sciencePerTurn} Science/t</span>
+                    <span
+                      title={
+                        (activeRoute.techDiffCount ?? 0) > 0
+                          ? `Science Leak: Target knows ${activeRoute.techDiffCount} technologies you haven't discovered yet (+${activeRoute.tradeScienceYield ?? 0} Science/t).`
+                          : 'International route base Science output (no undiscovered tech disparity).'
+                      }
+                      className="text-[#7dd3fc] underline decoration-dotted underline-offset-2"
+                    >
+                      +{activeRoute.sciencePerTurn} Science/t
+                    </span>
+                    {(activeRoute.tradeScienceYield ?? 0) > 0 && (
+                      <span
+                        title={`Science Leak: Target knows ${activeRoute.techDiffCount} technologies you haven't discovered yet.`}
+                        className="px-1.5 py-0.5 rounded-xs border border-[#38bdf8]/50 bg-[#0e2230] text-[10px] text-[#bae6fd]"
+                      >
+                        +{activeRoute.tradeScienceYield}S Leak
+                      </span>
+                    )}
                   </>
                 )}
                 <span className="text-[#9ca3af]">
@@ -151,10 +168,10 @@ export function TradeRouteModal({
                   gold discount &amp; wall repair).
                 </div>
                 <div className="px-2.5 py-1.5 rounded-xs border border-[#594726] bg-[#17150f]">
-                  <span className="font-semibold text-[#facc15]">International / Free Cities:</span>{' '}
+                  <span className="font-semibold text-[#facc15]">International &amp; Science Leak:</span>{' '}
                   Generate <span className="text-[#facc15]">Gold</span> &amp;{' '}
-                  <span className="text-[#7dd3fc]">Science</span> from distance &amp; resource
-                  diversity.
+                  <span className="text-[#7dd3fc]">Science</span> from distance, diversity, and
+                  research disparities with foreign realms.
                 </div>
               </div>
 
@@ -222,10 +239,35 @@ export function TradeRouteModal({
                                   <span className="inline-flex items-center gap-1 text-[#facc15] font-semibold">
                                     <Coins className="w-3.5 h-3.5" /> +{opt.goldPerTurn} Gold/t
                                   </span>
-                                  <span className="inline-flex items-center gap-1 text-[#7dd3fc] font-semibold">
+                                  <span
+                                    title={
+                                      (opt.techDiffCount ?? 0) > 0
+                                        ? `Science Leak: Target knows ${opt.techDiffCount} technologies you haven't discovered yet.`
+                                        : opt.isNeutral
+                                        ? 'Free Neutral City route Science bonus.'
+                                        : 'Partner knows no undiscovered technologies you lack.'
+                                    }
+                                    className="inline-flex items-center gap-1 text-[#7dd3fc] font-semibold underline decoration-dotted underline-offset-2"
+                                  >
                                     <Compass className="w-3.5 h-3.5" /> +{opt.sciencePerTurn} Science/t
                                   </span>
                                 </>
+                              )}
+                              {!opt.isDomestic && (opt.tradeScienceYield ?? 0) > 0 && (
+                                <span
+                                  title={`Science Leak: Target knows ${opt.techDiffCount} technologies you haven't discovered yet.`}
+                                  className="px-1.5 py-0.5 rounded-xs border border-[#38bdf8]/50 bg-[#0e2230] text-[10px] text-[#bae6fd] font-semibold"
+                                >
+                                  Science Leak +{opt.tradeScienceYield}S ({opt.techDiffCount} tech)
+                                </span>
+                              )}
+                              {!opt.isDomestic && (opt.senderAheadCount ?? 0) > 0 && (
+                                <span
+                                  title={`You know ${opt.senderAheadCount} technologies ahead of ${ownerLabel}, leaking +1 Science/t to them.`}
+                                  className="text-[10px] text-[#94a3b8]"
+                                >
+                                  Partner +{opt.targetSciencePerTurn ?? 1}S/t
+                                </span>
                               )}
                               {opt.isNaval && (
                                 <span className="text-[10px] text-[#38bdf8] font-semibold">

@@ -1,6 +1,6 @@
 import { BookOpen, Coins, Compass, Crown, FlaskConical, Frown, Handshake, Hourglass, Landmark, RotateCcw, Save, Smile, Sparkles, Trophy, Volume2, VolumeX } from 'lucide-react';
 import { getDifficultyConfig } from '../data/difficulty';
-import { DOCTRINES, getDoctrineTierForEra } from '../data/doctrines';
+import { DOCTRINES, getDoctrineTierForEra, IDEOLOGIES } from '../data/doctrines';
 import { getResolvedTechNode } from '../data/techTreeData';
 import type { FactionHappinessSummary, FactionResourceSummary } from '../game/engine';
 import { ERA_NAMES, ERA_ROMAN, FACTIONS } from '../game/factions';
@@ -19,6 +19,7 @@ interface TopHudProps {
   discoveredRivalsCount: number;
   wondersBuiltCount: number;
   activeWondersCount: number;
+  ideologyUnlocked?: boolean;
   muted: boolean;
   isAiTurn: boolean;
   onToggleMute: () => void;
@@ -45,6 +46,7 @@ export function TopHud({
   discoveredRivalsCount,
   wondersBuiltCount,
   activeWondersCount,
+  ideologyUnlocked = false,
   muted,
   isAiTurn,
   onToggleMute,
@@ -67,7 +69,11 @@ export function TopHud({
     : 0;
   const allResearched = playerState.researchedTechIds.length >= 35;
   const doctrineReady = playerState.era >= 2 && playerState.doctrine === null;
+  const ideologyReady = ideologyUnlocked && !playerState.ideology;
+  const freeTenets = playerState.freeIdeologyTenets ?? 0;
+  const policyAttention = doctrineReady || ideologyReady || freeTenets > 0;
   const activeDoctrine = playerState.doctrine ? DOCTRINES[playerState.doctrine] : null;
+  const activeIdeology = playerState.ideology ? IDEOLOGIES[playerState.ideology] : null;
   const activeDoctrineTier = playerState.doctrine ? getDoctrineTierForEra(playerState.era) : 0;
   const tierRoman =
     activeDoctrineTier === 3 ? 'III' : activeDoctrineTier === 2 ? 'II' : activeDoctrineTier === 1 ? 'I' : '';
@@ -77,11 +83,36 @@ export function TopHud({
       (s) => `${s.label}: ${s.delta >= 0 ? `+${s.delta}` : s.delta}`
     ),
     happinessSummary.isUnhappy
-      ? 'Unhappy Penalty: -33% City Food Growth & -33% Production'
+      ? `Penalty: ${happinessSummary.unhappyLabel}`
       : happinessSummary.isGoldenAge
       ? `Golden Age Active (${happinessSummary.goldenAgeTurns}t left): +20% Gold & +20% Production`
       : `Golden Age Progress: ${happinessSummary.goldenAgePoints}/${happinessSummary.goldenAgeTarget}`,
   ].join(' | ');
+
+  const happinessTextColor =
+    happinessSummary.unhappyTier === 3
+      ? 'text-[#f87171]'
+      : happinessSummary.unhappyTier === 2
+      ? 'text-[#fb923c]'
+      : happinessSummary.unhappyTier === 1
+      ? 'text-[#facc15]'
+      : 'text-[#6ee7b7]';
+  const happinessIconColor =
+    happinessSummary.unhappyTier === 3
+      ? 'text-[#f87171]'
+      : happinessSummary.unhappyTier === 2
+      ? 'text-[#fb923c]'
+      : happinessSummary.unhappyTier === 1
+      ? 'text-[#facc15]'
+      : 'text-[#34d399]';
+  const happinessWrapClass =
+    happinessSummary.unhappyTier === 3
+      ? 'px-1.5 py-0.5 rounded-xs border border-[#ef4444]/80 bg-[#3a1215]/90 animate-pulse'
+      : happinessSummary.unhappyTier === 2
+      ? 'px-1.5 py-0.5 rounded-xs border border-[#fb923c]/60 bg-[#2a150b]/80'
+      : happinessSummary.unhappyTier === 1
+      ? 'px-1.5 py-0.5 rounded-xs border border-[#facc15]/45 bg-[#241e0b]/75'
+      : '';
 
   return (
     <header className="relative w-full shrink-0 iron-panel border-x-0 border-t-0 border-b-2 border-b-[#785e30] px-2.5 py-1.5 2xl:py-0 2xl:h-14 2xl:px-5 flex flex-wrap 2xl:flex-nowrap items-center justify-between gap-x-3 gap-y-1.5 z-20 select-none">
@@ -128,13 +159,19 @@ export function TopHud({
           title={
             doctrineReady
               ? 'Era II Reached! Choose your permanent Kingdom Doctrine'
+              : ideologyReady
+              ? 'Ideology Unlocked! Choose Freedom, Order, or Autocracy'
+              : freeTenets > 0
+              ? `${freeTenets} Free Ideology Tenet Pick${freeTenets > 1 ? 's' : ''} Available!`
+              : activeDoctrine && activeIdeology
+              ? `${activeDoctrine.name} (Tier ${tierRoman}) · Ideology: ${activeIdeology.name} (${playerState.ideologyTenets?.length ?? 0}/4 Tenets)`
               : activeDoctrine
-              ? `${activeDoctrine.name} (Tier ${tierRoman})`
-              : 'Doctrines & Ideologies (Unlocks in Era II)'
+              ? `${activeDoctrine.name} (Tier ${tierRoman}) · Ideologies unlock in Era III or 3 Buildings`
+              : 'Doctrines (Era II) & Ideologies (Era III / 3 Buildings)'
           }
-          aria-label="Open Doctrines"
+          aria-label="Open Doctrines and Ideologies"
           style={
-            activeDoctrine
+            !policyAttention && activeDoctrine
               ? {
                   borderColor: activeDoctrine.borderHex,
                   backgroundColor: activeDoctrine.surfaceHex,
@@ -143,7 +180,7 @@ export function TopHud({
               : undefined
           }
           className={`inline-flex items-center justify-center gap-1.5 min-w-[36px] min-h-[36px] px-2 lg:px-2.5 py-1.5 rounded-xs border text-xs transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-            doctrineReady
+            policyAttention
               ? 'border-[#f5d78e] bg-gradient-to-b from-[#d9b25f] to-[#9b7123] text-[#0c0f14] font-bold shadow-[0_0_14px_rgba(226,190,115,0.45)] hover:brightness-110'
               : activeDoctrine
               ? 'hover:brightness-115'
@@ -153,7 +190,7 @@ export function TopHud({
           <Crown
             className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0"
             style={
-              doctrineReady
+              policyAttention
                 ? { color: '#0c0f14' }
                 : activeDoctrine
                 ? { color: activeDoctrine.accentHex }
@@ -161,9 +198,19 @@ export function TopHud({
             }
           />
           <span className="hidden lg:inline font-display text-[11px] uppercase tracking-wider">
-            {doctrineReady ? 'Doctrine!' : activeDoctrine ? activeDoctrine.name.split(' ')[0] : 'Doctrine'}
+            {doctrineReady
+              ? 'Doctrine!'
+              : ideologyReady
+              ? 'Ideology!'
+              : freeTenets > 0
+              ? `Tenet (${freeTenets})!`
+              : activeIdeology
+              ? activeIdeology.name
+              : activeDoctrine
+              ? activeDoctrine.name.split(' ')[0]
+              : 'Policies'}
           </span>
-          {activeDoctrine && tierRoman && (
+          {activeDoctrine && tierRoman && !policyAttention && (
             <span className="font-mono-num px-1 py-0.5 rounded-xs text-[10px] font-bold leading-none bg-[#0b0e14]/80 border border-current/30">
               {tierRoman}
             </span>
@@ -335,24 +382,25 @@ export function TopHud({
 
           {/* Empire Happiness & Golden Age Meter */}
           <div
-            className="flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className={`flex items-center gap-1.5 whitespace-nowrap shrink-0 ${happinessWrapClass}`}
             title={happinessBreakdownText}
             aria-label={`Empire Happiness ${happinessSummary.netHappiness}`}
           >
             {happinessSummary.isUnhappy ? (
-              <Frown className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#f87171] shrink-0" />
+              <Frown className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${happinessIconColor} shrink-0`} />
             ) : (
-              <Smile className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#34d399] shrink-0" />
+              <Smile className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${happinessIconColor} shrink-0`} />
             )}
-            <span
-              className={`font-mono-num font-bold ${
-                happinessSummary.isUnhappy ? 'text-[#f87171]' : 'text-[#6ee7b7]'
-              }`}
-            >
+            <span className={`font-mono-num font-bold ${happinessTextColor}`}>
               {happinessSummary.netHappiness >= 0
                 ? `+${happinessSummary.netHappiness}`
                 : happinessSummary.netHappiness}
             </span>
+            {happinessSummary.unhappyTier >= 2 && (
+              <span className={`hidden sm:inline font-display text-[10px] font-bold uppercase ${happinessTextColor}`}>
+                {happinessSummary.unhappyTier === 3 ? 'Revolt!' : 'Very Unhappy'}
+              </span>
+            )}
             {happinessSummary.isGoldenAge ? (
               <span className="inline-flex items-center gap-1 font-mono-num text-[11px] font-bold text-[#fbbf24]">
                 <Sparkles className="w-3 h-3 shrink-0" />

@@ -1,6 +1,14 @@
-import { computeDoctrineBonuses, DOCTRINES, getDoctrineAlignment } from '../data/doctrines';
+import {
+  canFactionUnlockIdeology,
+  computeDoctrineBonuses,
+  DOCTRINES,
+  getDoctrineAlignment,
+  getIdeologyAlignment,
+  IDEOLOGIES,
+} from '../data/doctrines';
 import { getResolvedTechNode, getTechRushGoldCost, TECH_NODE_MAP } from '../data/techTreeData';
 import { WORLD_WONDERS } from '../data/wonders';
+import { isCityOccupiedUnpacified } from './citySystem';
 import {
   calculateCombatPreview,
   CombatOutcome,
@@ -8,9 +16,11 @@ import {
   resolveUnitAttack,
 } from './combatSystem';
 import {
+  adoptFactionIdeology,
   ASCENSION_GOLD_COST,
   BRIDGE_BUILD_GOLD_COST,
   buildBridgeOnHex,
+  buildCityCourthouse,
   buildRoadWithBuilder,
   buildTileImprovement,
   buyTileForCity,
@@ -38,6 +48,7 @@ import {
   getBuilderTileImprovementOption,
   getBuyableTilesForCity,
   getCityBuildingOrCivilianCost,
+  getCityCourthouseCost,
   getCityDefenseUpgradeCost,
   getCityGoldUpgradeCost,
   getCityRecruitOptions,
@@ -65,6 +76,7 @@ import {
   syncAllDiscoveries,
   TRADE_SHIP_RANGE,
   transferCityTerritoryOwnership,
+  unlockIdeologyTenet,
   upgradeUnitToNextEra,
   WorldState,
 } from './engine';
@@ -81,12 +93,21 @@ import {
   isCivilianUnit,
   isTraderUnit,
 } from './hexMath';
-import { DoctrineId, FactionId, GlobalAnnouncement, TileImprovementType, UnitInstance } from './types';
+import {
+  DoctrineId,
+  FactionId,
+  GlobalAnnouncement,
+  IdeologyId,
+  TileImprovementType,
+  UnitInstance,
+} from './types';
 
 export interface AiEvent {
   type:
     | 'era'
     | 'doctrine'
+    | 'ideology'
+    | 'rebel_uprising'
     | 'research'
     | 'building'
     | 'ascension'
@@ -113,6 +134,7 @@ export interface AiEvent {
   targetFactionName?: string;
   techName?: string;
   doctrineName?: string;
+  ideologyName?: string;
   buildingName?: string;
   unitName?: string;
   cityName?: string;
@@ -200,6 +222,92 @@ function chooseAiDoctrine(
   return 'golden_mercantile';
 }
 
+function chooseAiIdeology(
+  world: WorldState,
+  aiId: FactionId,
+  goal: AiVictoryGoal
+): IdeologyId {
+  const personality = FACTIONS[aiId].personality;
+  const ownedCities = world.cities.filter((c) => c.owner === aiId);
+  if (
+    aiId === 'draconic' ||
+    aiId === 'necropolis' ||
+    personality.aggression >= 1.15 ||
+    (goal === 'domination' && personality.tradeWeight < 1.15)
+  ) {
+    return 'autocracy';
+  }
+  if (aiId === 'ironforge' || aiId === 'devourer' || ownedCities.length >= 4) {
+    return 'order';
+  }
+  if (
+    aiId === 'sylvan' ||
+    aiId === 'terran' ||
+    goal === 'science' ||
+    goal === 'economic' ||
+    personality.wonderWeight >= 1.15
+  ) {
+    return 'freedom';
+  }
+  return ownedCities.length >= 3 ? 'order' : 'freedom';
+}
+
+function getPreferredAiTenets(ideology: IdeologyId, goal: AiVictoryGoal): string[] {
+  if (ideology === 'freedom') {
+    return goal === 'science'
+      ? [
+          'freedom_creative_expression',
+          'freedom_civil_society',
+          'freedom_universal_suffrage',
+          'freedom_avant_garde',
+        ]
+      : [
+          'freedom_avant_garde',
+          'freedom_civil_society',
+          'freedom_universal_suffrage',
+          'freedom_creative_expression',
+        ];
+  }
+  if (ideology === 'order') {
+    return goal === 'science'
+      ? [
+          'order_workers_faculties',
+          'order_socialist_realism',
+          'order_five_year_plan',
+          'order_resettlement',
+        ]
+      : [
+          'order_socialist_realism',
+          'order_five_year_plan',
+          'order_workers_faculties',
+          'order_resettlement',
+        ];
+  }
+  return [
+    'autocracy_total_war',
+    'autocracy_lightning_warfare',
+    'autocracy_mobilization',
+    'autocracy_police_state',
+  ];
+}
+
+function getTechPrereqAncestors(techId: string): Set<string> {
+  const ancestors = new Set<string>();
+  const stack = [...(TECH_NODE_MAP[techId]?.requires ?? [])];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (ancestors.has(cur)) continue;
+    ancestors.add(cur);
+    const node = TECH_NODE_MAP[cur];
+    if (node) {
+      for (const req of node.requires) {
+        if (!ancestors.has(req)) stack.push(req);
+      }
+    }
+  }
+  return ancestors;
+}
+
 function chooseBestNextTech(
   world: WorldState,
   aiId: FactionId,
@@ -210,6 +318,19 @@ function chooseBestNextTech(
   const available = getAvailableTechIds(fState);
   if (available.length === 0) return null;
 
+  const builtWonderIds = new Set((world.wonders ?? []).map((w) => w.wonderId));
+  const unclaimedWonders = WORLD_WONDERS.filter((w) => !builtWonderIds.has(w.id));
+  const unclaimedWonderByTech = new Map<string, (typeof WORLD_WONDERS)[number]>();
+  const wonderPrereqTechs = new Set<string>();
+  for (const w of unclaimedWonders) {
+    unclaimedWonderByTech.set(w.requiredTechId, w);
+    for (const anc of getTechPrereqAncestors(w.requiredTechId)) {
+      wonderPrereqTechs.add(anc);
+    }
+  }
+  const isWonderBuilder =
+    personality.archetype === 'wonder_builder' || personality.wonderWeight >= 1.25;
+
   const ownedCitiesCount = world.cities.filter((c) => c.owner === aiId).length;
   const scored = available.map((id) => {
     const node = TECH_NODE_MAP[id];
@@ -219,6 +340,17 @@ function chooseBestNextTech(
     if (node.era > fState.era) {
       score += 24 * personality.scienceWeight; // Eager to unlock next Era tier when ready
     }
+
+    // Prioritize technologies that unlock unclaimed World Wonders (or lead toward them)
+    const directWonder = unclaimedWonderByTech.get(id);
+    if (directWonder) {
+      const wonderBonusBase = isWonderBuilder ? 64 : 26;
+      score += Math.round(wonderBonusBase * personality.wonderWeight);
+    } else if (wonderPrereqTechs.has(id)) {
+      const prereqBonusBase = isWonderBuilder ? 30 : 10;
+      score += Math.round(prereqBonusBase * personality.wonderWeight);
+    }
+
     if (node.row === 5 && node.era <= fState.era + 1) {
       score += Math.round((goal === 'economic' ? 36 : goal === 'science' ? 24 : 18) * personality.tradeWeight);
     }
@@ -252,6 +384,96 @@ function chooseBestNextTech(
 
   scored.sort((a, b) => b.score - a.score);
   return scored[0]?.id ?? null;
+}
+
+function tryBuildAiWonder(
+  world: WorldState,
+  aiId: FactionId,
+  ownedCities: WorldState['cities'],
+  capitalOrFirstCity: WorldState['cities'][number] | undefined,
+  victoryGoal: AiVictoryGoal,
+  savingForAscension: boolean,
+  savingForEconomic: boolean,
+  events: AiEvent[]
+): boolean {
+  const fState = world.factions[aiId];
+  const personality = FACTIONS[aiId].personality;
+  const aiBuildingWonder = ownedCities.some((c) => Boolean(c.activeWonder));
+  const aiCombatCountForWonder = world.units.filter(
+    (u) => !u.isRogue && u.factionId === aiId && u.hp > 0 && !isCivilianUnit(u)
+  ).length;
+
+  if (
+    aiBuildingWonder ||
+    savingForAscension ||
+    savingForEconomic ||
+    aiCombatCountForWonder < 2 ||
+    ownedCities.length === 0
+  ) {
+    return false;
+  }
+
+  const isWonderBuilder =
+    personality.archetype === 'wonder_builder' || personality.wonderWeight >= 1.25;
+
+  // Wonder builders strongly favor commissioning in their capital first
+  const candidateCities = (
+    isWonderBuilder && capitalOrFirstCity
+      ? [capitalOrFirstCity, ...ownedCities.filter((c) => c.id !== capitalOrFirstCity.id)]
+      : [
+          ...(capitalOrFirstCity ? [capitalOrFirstCity] : []),
+          ...ownedCities.filter((c) => c.id !== capitalOrFirstCity?.id),
+        ]
+  ).filter((c) => !c.activeWonder && c.id !== fState.ascensionCityId);
+
+  const wonderBuffer = isWonderBuilder
+    ? 10
+    : world.difficulty === 'emperor' || world.difficulty === 'warlord'
+    ? 20
+    : 40;
+  const baseWonderChance =
+    world.difficulty === 'emperor' ? 0.92 : world.difficulty === 'warlord' ? 0.86 : 0.78;
+  const wonderChance = isWonderBuilder
+    ? 1.0
+    : Math.min(0.98, baseWonderChance * personality.wonderWeight);
+
+  for (const candidateCity of candidateCities) {
+    const buildableWonders = WORLD_WONDERS.filter(
+      (w) => canCityBuildWonder(world, candidateCity, w.id).ok && fState.gold >= w.goldCost + wonderBuffer
+    );
+    if (buildableWonders.length === 0) continue;
+
+    buildableWonders.sort((a, b) => {
+      const goalScore = (wId: string, eraVal: number) => {
+        let s = eraVal * 18;
+        if (victoryGoal === 'economic' && wId === 'golden_bazaar') s += 45;
+        if (victoryGoal === 'science' && (wId === 'aether_spire' || wId === 'sunstone_monolith')) s += 45;
+        if (victoryGoal === 'domination' && (wId === 'grand_colosseum' || wId === 'crown_of_thalmorin')) s += 45;
+        if (fState.doctrine === 'golden_mercantile' && wId === 'golden_bazaar') s += 20;
+        if (fState.doctrine === 'arcane_ascendancy' && wId === 'aether_spire') s += 20;
+        if (fState.doctrine === 'crimson_crusade' && wId === 'grand_colosseum') s += 20;
+        return s;
+      };
+      return goalScore(b.id, b.era) - goalScore(a.id, a.era);
+    });
+
+    const chosenWonder = buildableWonders[0];
+    if (chosenWonder && Math.random() < wonderChance) {
+      const wRes = startWonderConstruction(world, candidateCity, chosenWonder.id);
+      if (wRes.ok && wRes.announcement) {
+        events.push({
+          type: 'wonder_started',
+          factionId: aiId,
+          buildingName: chosenWonder.name,
+          announcement: wRes.announcement,
+          toCol: candidateCity.col,
+          toRow: candidateCity.row,
+        });
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function findImprovableTargets(world: WorldState, aiId: FactionId): { col: number; row: number; score: number }[] {
@@ -371,6 +593,25 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
     });
   }
 
+  for (const ann of turnOutcome.rebelAnnouncements) {
+    events.push({
+      type: 'rebel_uprising',
+      factionId: aiId,
+      announcement: ann,
+      toCol: ann.col ?? capitalOrFirstCity?.col ?? 0,
+      toRow: ann.row ?? capitalOrFirstCity?.row ?? 0,
+    });
+  }
+  for (const rebel of turnOutcome.rebelSpawns) {
+    events.push({
+      type: 'spawn',
+      factionId: aiId,
+      unit: rebel,
+      toCol: rebel.col,
+      toRow: rebel.row,
+    });
+  }
+
   for (const tm of turnOutcome.tradeMarches) {
     if (tm.toCol !== tm.fromCol || tm.toRow !== tm.fromRow) {
       events.push({
@@ -403,6 +644,32 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
           toCol: capitalOrFirstCity.col,
           toRow: capitalOrFirstCity.row,
         });
+      }
+    }
+    const ownedNow = world.cities.filter((c) => c.owner === aiId);
+    if (!fState.ideology && canFactionUnlockIdeology(fState, ownedNow).unlocked) {
+      const pickedIdeo = chooseAiIdeology(world, aiId, victoryGoal);
+      const ideoRes = adoptFactionIdeology(world, aiId, pickedIdeo);
+      if (ideoRes.ok) {
+        events.push({
+          type: 'ideology',
+          factionId: aiId,
+          ideologyName: IDEOLOGIES[pickedIdeo].name,
+          announcement: ideoRes.announcement,
+          toCol: capitalOrFirstCity?.col ?? 0,
+          toRow: capitalOrFirstCity?.row ?? 0,
+        });
+      }
+    }
+    if (fState.ideology && (fState.freeIdeologyTenets ?? 0) > 0) {
+      const activeTenets = new Set(fState.ideologyTenets ?? []);
+      const prefs = getPreferredAiTenets(fState.ideology, victoryGoal);
+      for (const tId of prefs) {
+        if ((fState.freeIdeologyTenets ?? 0) <= 0) break;
+        if (!activeTenets.has(tId)) {
+          const tRes = unlockIdeologyTenet(world, aiId, tId, false);
+          if (tRes.ok) activeTenets.add(tId);
+        }
       }
     }
   };
@@ -518,7 +785,7 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
   if (!savingForAscension && !savingForEconomic) {
     const upgradableUnits = currentUnits
       .filter((u) => !isCivilianUnit(u) && !u.isMinion)
-      .sort((a, b) => b.veterancy - a.veterancy || b.xp - a.xp);
+      .sort((a, b) => b.veterancy - a.veterancy || (b.xp ?? 0) - (a.xp ?? 0));
     for (const u of upgradableUnits) {
       const upInfo = getUnitUpgradeInfo(world, u);
       if (upInfo?.canUpgrade && fState.gold >= upInfo.goldCost + 35) {
@@ -541,7 +808,36 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
   const maxAiCities = Math.max(3, Math.min(5, Math.round(2.5 + personality.expansion * 1.4)));
   const maxAiCombatUnits = Math.min(14, Math.round(9 + personality.aggression * 2.5));
 
+  // Wonder-builder leaders prioritize commissioning unlocked Wonders in their capital before optional gold spending
+  if (personality.archetype === 'wonder_builder' || personality.wonderWeight >= 1.25) {
+    tryBuildAiWonder(
+      world,
+      aiId,
+      ownedCities,
+      capitalOrFirstCity,
+      victoryGoal,
+      savingForAscension,
+      savingForEconomic,
+      events
+    );
+  }
+
   for (const city of ownedCities) {
+    let aiHap = getFactionHappinessSummary(world, aiId);
+    if (aiHap.isUnhappy && isCityOccupiedUnpacified(city, aiId)) {
+      const chCost = getCityCourthouseCost(city, world.tradeRoutes, fState, world.grid, aiHap);
+      if (fState.gold >= chCost + 25 && buildCityCourthouse(world, city)) {
+        events.push({
+          type: 'building',
+          factionId: aiId,
+          buildingName: 'Courthouse',
+          toCol: city.col,
+          toRow: city.row,
+        });
+        aiHap = getFactionHappinessSummary(world, aiId);
+      }
+    }
+
     if (
       !savingForAscension &&
       !savingForEconomic &&
@@ -565,7 +861,7 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
       });
       const targetB = sortedBuildings[0];
       const buildingCost = targetB
-        ? getCityBuildingOrCivilianCost(targetB.cost, city, world.tradeRoutes, fState, world.grid)
+        ? getCityBuildingOrCivilianCost(targetB.cost, city, world.tradeRoutes, fState, world.grid, aiHap)
         : 0;
       if (targetB && fState.gold >= buildingCost + 45) {
         if (constructCityBuilding(world, city, targetB.id)) {
@@ -576,12 +872,13 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
             toCol: city.col,
             toRow: city.row,
           });
+          ensureAiDoctrine();
         }
       }
     }
 
     // AI Citizen Focus & Strategic/Luxury Tile Purchase
-    const aiHap = getFactionHappinessSummary(world, aiId);
+    aiHap = getFactionHappinessSummary(world, aiId);
     const aiRes = getFactionResourceSummary(world, aiId);
     if (aiHap.isUnhappy || (city.population ?? 1) < 3) {
       setCityFocus(world, city, 'food');
@@ -621,28 +918,32 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
       city,
       world.tradeRoutes,
       fState,
-      world.grid
+      world.grid,
+      aiHap
     );
     const settlerCost = getCityBuildingOrCivilianCost(
       CIVILIAN_BLUEPRINTS.settler.cost,
       city,
       world.tradeRoutes,
       fState,
-      world.grid
+      world.grid,
+      aiHap
     );
     const caravanCost = getCityBuildingOrCivilianCost(
       CIVILIAN_BLUEPRINTS.caravan.cost,
       city,
       world.tradeRoutes,
       fState,
-      world.grid
+      world.grid,
+      aiHap
     );
     const tradeShipCost = getCityBuildingOrCivilianCost(
       CIVILIAN_BLUEPRINTS.trade_ship.cost,
       city,
       world.tradeRoutes,
       fState,
-      world.grid
+      world.grid,
+      aiHap
     );
 
     const shipMaxRange = TRADE_SHIP_RANGE + docBonuses.tradeRangeBonus;
@@ -696,7 +997,12 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
         fState.era,
         false,
         fState.researchedTechIds,
-        city
+        city,
+        fState.doctrine,
+        fState.era,
+        false,
+        fState.ideology,
+        fState.ideologyTenets
       );
       newBuilder.movesLeft = 0;
       newBuilder.hasAttacked = true;
@@ -712,6 +1018,7 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
       recruitedThisCity = true;
     } else if (
       !occupied &&
+      aiHap.canTrainSettlers &&
       combatUnitsCount >= 2 &&
       activeSettlers === 0 &&
       ownedCities.length < maxAiCities &&
@@ -727,7 +1034,12 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
         fState.era,
         false,
         fState.researchedTechIds,
-        city
+        city,
+        fState.doctrine,
+        fState.era,
+        false,
+        fState.ideology,
+        fState.ideologyTenets
       );
       newSettler.movesLeft = 0;
       newSettler.hasAttacked = true;
@@ -764,7 +1076,12 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
         fState.era,
         false,
         fState.researchedTechIds,
-        city
+        city,
+        fState.doctrine,
+        fState.era,
+        false,
+        fState.ideology,
+        fState.ideologyTenets
       );
       newTrader.movesLeft = 0;
       newTrader.hasAttacked = true;
@@ -790,7 +1107,8 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
         city,
         world.grid,
         world.tradeRoutes,
-        resourceSummaryNow
+        resourceSummaryNow,
+        aiHap
       ).filter((opt) => opt.unlocked && opt.hasStrategicResource !== false && !opt.blueprint.isCivilian);
 
       const frontlineCount = currentUnits.filter((u) => !isCivilianUnit(u) && u.range === 1).length;
@@ -832,7 +1150,12 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
           chosenOpt.sourceEra,
           false,
           fState.researchedTechIds,
-          city
+          city,
+          fState.doctrine,
+          fState.era,
+          false,
+          fState.ideology,
+          fState.ideologyTenets
         );
         newUnit.movesLeft = 0;
         newUnit.hasAttacked = true;
@@ -861,66 +1184,17 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
     }
   }
 
-  // 2a. World Wonder Construction: Actively compete for unclaimed Era-appropriate Wonders
-  const aiBuildingWonder = ownedCities.some((c) => Boolean(c.activeWonder));
-  const aiCombatCountForWonder = world.units.filter(
-    (u) => !u.isRogue && u.factionId === aiId && u.hp > 0 && !isCivilianUnit(u)
-  ).length;
-  if (
-    !aiBuildingWonder &&
-    !savingForAscension &&
-    !savingForEconomic &&
-    aiCombatCountForWonder >= 2 &&
-    ownedCities.length > 0
-  ) {
-    const candidateCities = [
-      ...(capitalOrFirstCity ? [capitalOrFirstCity] : []),
-      ...ownedCities.filter((c) => c.id !== capitalOrFirstCity?.id),
-    ].filter((c) => !c.activeWonder && c.id !== fState.ascensionCityId);
-
-    const wonderBuffer =
-      world.difficulty === 'emperor' || world.difficulty === 'warlord' ? 20 : 40;
-    const baseWonderChance =
-      world.difficulty === 'emperor' ? 0.92 : world.difficulty === 'warlord' ? 0.86 : 0.78;
-    const wonderChance = Math.min(0.98, baseWonderChance * personality.wonderWeight);
-
-    for (const candidateCity of candidateCities) {
-      const buildableWonders = WORLD_WONDERS.filter(
-        (w) => canCityBuildWonder(world, candidateCity, w.id).ok && fState.gold >= w.goldCost + wonderBuffer
-      );
-      if (buildableWonders.length === 0) continue;
-
-      buildableWonders.sort((a, b) => {
-        const goalScore = (wId: string, eraVal: number) => {
-          let s = eraVal * 18;
-          if (victoryGoal === 'economic' && wId === 'golden_bazaar') s += 45;
-          if (victoryGoal === 'science' && (wId === 'aether_spire' || wId === 'sunstone_monolith')) s += 45;
-          if (victoryGoal === 'domination' && (wId === 'grand_colosseum' || wId === 'crown_of_thalmorin')) s += 45;
-          if (fState.doctrine === 'golden_mercantile' && wId === 'golden_bazaar') s += 20;
-          if (fState.doctrine === 'arcane_ascendancy' && wId === 'aether_spire') s += 20;
-          if (fState.doctrine === 'crimson_crusade' && wId === 'grand_colosseum') s += 20;
-          return s;
-        };
-        return goalScore(b.id, b.era) - goalScore(a.id, a.era);
-      });
-
-      const chosenWonder = buildableWonders[0];
-      if (chosenWonder && Math.random() < wonderChance) {
-        const wRes = startWonderConstruction(world, candidateCity, chosenWonder.id);
-        if (wRes.ok && wRes.announcement) {
-          events.push({
-            type: 'wonder_started',
-            factionId: aiId,
-            buildingName: chosenWonder.name,
-            announcement: wRes.announcement,
-            toCol: candidateCity.col,
-            toRow: candidateCity.row,
-          });
-          break;
-        }
-      }
-    }
-  }
+  // 2a. World Wonder Construction: Actively compete for unclaimed tech-unlocked Wonders
+  tryBuildAiWonder(
+    world,
+    aiId,
+    ownedCities,
+    capitalOrFirstCity,
+    victoryGoal,
+    savingForAscension,
+    savingForEconomic,
+    events
+  );
 
   // 2b. Diplomacy Evaluation: Warmonger Denouncements, Defensive Coalitions, Personality-Driven War & Peace
   const crisisActive = Boolean(world.crisis?.triggered && !world.crisis.resolved);
@@ -937,6 +1211,7 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
     if (!rel.discovered) continue;
     const rivalState = world.factions[rivalId];
     const docAlign = getDoctrineAlignment(fState.doctrine, rivalState?.doctrine);
+    const ideoAlign = getIdeologyAlignment(fState.ideology, rivalState?.ideology);
     const rivalWarmonger = rivalState?.warmongerPenalty ?? 0;
     const perceivedThreat = rivalWarmonger * personality.warmongerSensitivity;
     const dipSummary = getDiplomaticRelationship(world, aiId, rivalId);
@@ -991,7 +1266,7 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
         commonThreatExists &&
         !isDenouncedEither &&
         perceivedThreat < 24 &&
-        (dipSummary.score >= 5 || docAlign === 'same' || crisisActive) &&
+        (dipSummary.score >= 5 || docAlign === 'same' || ideoAlign === 'same' || crisisActive) &&
         !(fState.coalitionWith ?? []).includes(rivalId) &&
         Math.random() < 0.72
       ) {
@@ -1021,7 +1296,7 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
 
       if (
         !isDenouncedEither &&
-        (docAlign === 'same' || crisisActive) &&
+        (docAlign === 'same' || ideoAlign === 'same' || crisisActive) &&
         !rel.openBorders &&
         Math.random() < 0.65
       ) {
@@ -1034,10 +1309,11 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
 
       const rivalStr = getFactionMilitaryStrength(world, rivalId);
       const rivalCities = world.cities.filter((c) => c.owner === rivalId);
-      const borderThreshold = docAlign === 'opposed' ? 6 : 5;
+      const borderThreshold = docAlign === 'opposed' || ideoAlign === 'different' ? 6 : 5;
       const expandedTooClose =
         !crisisActive &&
         docAlign !== 'same' &&
+        ideoAlign !== 'same' &&
         !(fState.coalitionWith ?? []).includes(rivalId) &&
         ownedCities.some((oc) =>
           rivalCities.some((rc) => hexDistance(oc, rc) <= borderThreshold)
@@ -1054,17 +1330,23 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
         perceivedThreat >= 52 && aiStr >= rivalStr * 0.85 && !alreadyAtWar;
 
       const aggrFactor = Math.max(0.65, Math.min(1.45, personality.aggression));
+      const ideoStrMult = ideoAlign === 'different' ? 0.85 : ideoAlign === 'same' ? 1.35 : 1;
       const strRatioNeeded =
-        (docAlign === 'same' ? 1.9 : docAlign === 'opposed' ? 1.0 : 1.28) / aggrFactor;
+        ((docAlign === 'same' ? 1.9 : docAlign === 'opposed' ? 1.0 : 1.28) * ideoStrMult) /
+        aggrFactor;
 
       const rivalLooksWeak = crisisActive
-        ? docAlign === 'opposed' && aiStr > rivalStr * 1.75 && !alreadyAtWar
+        ? (docAlign === 'opposed' || ideoAlign === 'different') &&
+          aiStr > rivalStr * 1.75 &&
+          !alreadyAtWar
         : !(fState.coalitionWith ?? []).includes(rivalId) &&
           aiStr > rivalStr * strRatioNeeded &&
           !alreadyAtWar;
 
-      const baseLateTurn = docAlign === 'same' ? 28 : docAlign === 'opposed' ? 10 : 14;
-      const lateTurnThreshold = Math.round(baseLateTurn / aggrFactor);
+      const baseLateTurn =
+        (docAlign === 'same' ? 28 : docAlign === 'opposed' ? 10 : 14) +
+        (ideoAlign === 'different' ? -4 : ideoAlign === 'same' ? 8 : 0);
+      const lateTurnThreshold = Math.max(6, Math.round(baseLateTurn / aggrFactor));
       const lateGamePush =
         !crisisActive &&
         !(fState.coalitionWith ?? []).includes(rivalId) &&
@@ -1092,11 +1374,13 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
     } else if (rel.status === 'war' && rivalId !== world.playerFaction) {
       const rivalStr = getFactionMilitaryStrength(world, rivalId);
       const turnsAtWar = world.turn - (rel.warStartTurn ?? world.turn);
+      const isHostileAlignment = docAlign === 'opposed' || ideoAlign === 'different';
+      const isFriendlyAlignment = docAlign === 'same' || ideoAlign === 'same';
       const shouldSettle = crisisActive
-        ? turnsAtWar >= 2 && (docAlign !== 'opposed' || aiStr < rivalStr * 1.15)
-        : docAlign === 'same'
+        ? turnsAtWar >= 2 && (!isHostileAlignment || aiStr < rivalStr * 1.15)
+        : isFriendlyAlignment
         ? turnsAtWar >= 3 && (ownedCities.length <= 1 || aiStr < rivalStr * 0.78)
-        : docAlign === 'opposed'
+        : isHostileAlignment
         ? ownedCities.length <= 1 && aiStr < rivalStr * 0.45 && turnsAtWar >= 6
         : ownedCities.length <= 1 && aiStr < rivalStr * 0.55 && turnsAtWar >= 4;
 
@@ -1624,6 +1908,103 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
             enemyRiftKeys: new Set<string>(),
           };
         }
+      } else if (
+        targets.enemyUnitKeys.size > 0 ||
+        targets.enemyCityKeys.size > 0 ||
+        targets.enemyRiftKeys.size > 0
+      ) {
+        // Even at range 2+, if an unscreened ranged/siege unit stands ahead of friendly melee/cavalry, tuck behind the frontline while keeping a target in range
+        const frontline = world.units.filter(
+          (fu) =>
+            fu.id !== unit.id &&
+            !fu.isRogue &&
+            fu.factionId === aiId &&
+            fu.hp >= fu.maxHp * 0.35 &&
+            !isCivilianUnit(fu) &&
+            fu.range === 1
+        );
+        const visibleThreats = world.units.filter(
+          (eu) =>
+            eu.hp > 0 &&
+            !isCivilianUnit(eu) &&
+            areUnitsHostile(world.diplomacy, unit, eu)
+        );
+        if (frontline.length > 0 && visibleThreats.length > 0) {
+          const nearestThreat = [...visibleThreats].sort(
+            (a, b) => hexDistance(unit, a) - hexDistance(unit, b)
+          )[0];
+          const curThreatDist = hexDistance(unit, nearestThreat);
+          const alreadyScreened = frontline.some(
+            (ff) =>
+              hexDistance(unit, ff) <= 2 &&
+              hexDistance(ff, nearestThreat) < curThreatDist
+          );
+          if (!alreadyScreened) {
+            const screenReach = getReachableHexes(
+              unit,
+              fState.era,
+              world.grid,
+              world.units,
+              world.cities,
+              fState.researchedTechIds,
+              world.diplomacy,
+              world.crisis?.portals
+            );
+            let bestScreenHex: { col: number; row: number; score: number } | null = null;
+            screenReach.forEach((_cost, key) => {
+              const [cStr, rStr] = key.split(',');
+              const col = Number(cStr);
+              const row = Number(rStr);
+              const dThreat = hexDistance({ col, row }, nearestThreat);
+              if (dThreat < 2 || dThreat > unit.range) return;
+              const isScreened = frontline.some(
+                (ff) =>
+                  hexDistance({ col, row }, ff) <= 2 &&
+                  hexDistance(ff, nearestThreat) < dThreat
+              );
+              if (!isScreened) return;
+              const minAnyThreat = visibleThreats.reduce(
+                (mn, eu) => Math.min(mn, hexDistance({ col, row }, eu)),
+                Infinity
+              );
+              if (minAnyThreat <= 1) return;
+              const t = world.grid[row]?.[col];
+              const score =
+                dThreat * 20 +
+                (t?.terrain === 'forest' ? 12 : 0) +
+                (t?.terrain === 'city' ? 16 : 0);
+              if (!bestScreenHex || score > bestScreenHex.score) {
+                bestScreenHex = { col, row, score };
+              }
+            });
+            if (bestScreenHex) {
+              const chosenScreen = bestScreenHex as { col: number; row: number; score: number };
+              const fromCol = unit.col;
+              const fromRow = unit.row;
+              unit.col = chosenScreen.col;
+              unit.row = chosenScreen.row;
+              unit.movesLeft = 0;
+              unit.isFortified = false;
+              recomputeFactionVisibility(world, aiId);
+              events.push({
+                type: 'move',
+                factionId: aiId,
+                unit,
+                fromCol,
+                fromRow,
+                toCol: chosenScreen.col,
+                toRow: chosenScreen.row,
+              });
+              targets = getAttackableTargets(
+                unit,
+                world.units,
+                world.cities,
+                world.diplomacy,
+                world.crisis?.portals
+              );
+            }
+          }
+        }
       }
     }
 
@@ -1838,6 +2219,12 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
                   myDistToEnemy < hexDistance(fb, nearestEnemy!)
               );
               if (screensBackline) score += 75;
+              const hidesBehindRanged = friendlyBackline.some(
+                (fb) =>
+                  hexDistance({ col, row }, fb) <= 2 &&
+                  myDistToEnemy > hexDistance(fb, nearestEnemy!)
+              );
+              if (hidesBehindRanged) score -= 30;
             }
             const adjacentShieldWall = friendlyFrontline.some(
               (ff) => hexDistance({ col, row }, ff) === 1

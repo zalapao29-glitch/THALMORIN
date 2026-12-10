@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { CITY_BUILDINGS, getUnitProgressionTier } from '../data/techTreeData';
 import { WONDER_BY_ID } from '../data/wonders';
+import { isCityOccupiedUnpacified } from '../game/citySystem';
 import {
   ASCENSION_GOLD_COST,
   ASCENSION_SCIENCE_COST,
@@ -34,6 +35,7 @@ import {
   FactionResourceSummary,
   getCityBorderGain,
   getCityBuildingOrCivilianCost,
+  getCityCourthouseCost,
   getCityDefenseUpgradeCost,
   getCityGoldUpgradeCost,
   getCityOutput,
@@ -125,6 +127,7 @@ interface BottomPanelProps {
   onRecruitUnit: (city: CityData, slot: UnitSlot, sourceEra: Era) => void;
   onUpgradeCity: (city: CityData, type: 'gold' | 'defense') => void;
   onConstructBuilding: (city: CityData, buildingId: CityBuildingId) => void;
+  onBuildCourthouse?: (city: CityData) => void;
   onStartAscensionMonument: (city: CityData) => void;
   onFortifyUnit: (unit: UnitInstance) => void;
   onPromoteUnit: (unit: UnitInstance, promoId: PromotionId) => void;
@@ -141,6 +144,7 @@ interface BottomPanelProps {
   onOpenResearch: () => void;
   onOpenWonders?: () => void;
   onCycleReadyUnit: () => void;
+  onSkipUnit?: (unit: UnitInstance) => void;
   onSmartTurnAction: () => void;
   onSkipSmartAction: () => void;
 }
@@ -179,6 +183,7 @@ export function BottomPanel({
   onRecruitUnit,
   onUpgradeCity,
   onConstructBuilding,
+  onBuildCourthouse,
   onStartAscensionMonument,
   onFortifyUnit,
   onPromoteUnit,
@@ -195,6 +200,7 @@ export function BottomPanel({
   onOpenResearch,
   onOpenWonders,
   onCycleReadyUnit,
+  onSkipUnit,
   onSmartTurnAction,
   onSkipSmartAction,
 }: BottomPanelProps) {
@@ -250,7 +256,14 @@ export function BottomPanel({
       ? allCities.find((c) => c.id === activeTraderRoute.destCityId) ?? null
       : null;
     const formatMoveVal = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
-    const canFortify = isOwn && !isAiTurn && !isCivilianUnit && unit.movesLeft > 0 && !unit.hasAttacked;
+    const canFortify = isOwn && !isAiTurn && !isCivilianUnit && unit.movesLeft >= 0.1 && !unit.hasAttacked;
+    const canSkipUnit =
+      isOwn &&
+      !isAiTurn &&
+      !unit.rooted &&
+      unit.movesLeft >= 0.1 &&
+      !unit.hasSkipped &&
+      !unit.isFortified;
     const canBuildBridge = isOwn && !isAiTurn && !isTrader && bridgeableCount > 0;
     const isBuilder = unit.slot === 'builder';
     const isSettler = unit.slot === 'settler';
@@ -265,7 +278,7 @@ export function BottomPanel({
       spawnCooldown === 0 &&
       !unit.rooted &&
       !unit.hasAttacked &&
-      unit.movesLeft > 0 &&
+      unit.movesLeft >= 0.1 &&
       spawnableCount > 0;
     const traderSummonDelay = isTrader && !activeTraderRoute && (unit.hasAttacked || unit.rooted);
     const showFoundCity = isOwn && !isAiTurn && isSettler;
@@ -317,7 +330,7 @@ export function BottomPanel({
                   ? 'Civilian'
                   : bp.isUnique
                   ? 'Unique'
-                  : `Era ${ERA_ROMAN[unitEra]} · ${getUnitProgressionTier(unitEra).name}`}
+                  : `Era ${ERA_ROMAN[unitEra]} · ${getUnitProgressionTier(unitEra).label}`}
               </span>
               {isBuilder && (
                 <span className="text-[11px] sm:text-xs font-mono-num font-semibold text-[#34d399] shrink-0">
@@ -474,6 +487,7 @@ export function BottomPanel({
           showBuilderRoad ||
           showTradeControls ||
           canFortify ||
+          canSkipUnit ||
           canBuildBridge ||
           hasSpawnAbility ||
           hasFriendlyCityUnderUnit) && (
@@ -485,7 +499,7 @@ export function BottomPanel({
                 onClick={() => onUpgradeUnit(unit)}
                 title={
                   unitUpgradeInfo.canUpgrade
-                    ? `Upgrade to ${unitUpgradeInfo.nextBp.name} (${unitUpgradeInfo.nextTier.name}) for ${unitUpgradeInfo.goldCost}G · Keeps all XP & Promotions (ATK ${unitUpgradeInfo.nextBp.attack} · DEF ${unitUpgradeInfo.nextBp.defense} · HP ${unitUpgradeInfo.nextBp.maxHp})`
+                    ? `Upgrade to ${unitUpgradeInfo.nextBp.name} (${unitUpgradeInfo.nextTier.label}) for ${unitUpgradeInfo.goldCost}G · Keeps all XP & Promotions (ATK ${unitUpgradeInfo.nextBp.attack} · DEF ${unitUpgradeInfo.nextBp.defense} · HP ${unitUpgradeInfo.nextBp.maxHp})`
                     : `${unitUpgradeInfo.reason} — Upgrades to ${unitUpgradeInfo.nextBp.name} (${unitUpgradeInfo.goldCost}G)`
                 }
                 className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xs border text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
@@ -655,7 +669,7 @@ export function BottomPanel({
                     ? `Spawn Broodling on cooldown (${spawnCooldown} turns remaining)`
                     : unit.rooted
                     ? 'Unit is rooted and cannot summon this turn'
-                    : unit.hasAttacked || unit.movesLeft <= 0
+                    : unit.hasAttacked || unit.movesLeft < 0.1
                     ? 'No actions remaining this turn — ready next turn'
                     : spawnableCount === 0
                     ? 'No empty adjacent passable tile available'
@@ -675,7 +689,7 @@ export function BottomPanel({
                     ? 'Click Tile (Cancel)'
                     : spawnCooldown > 0
                     ? `Spawn Broodling (${spawnCooldown}T)`
-                    : unit.hasAttacked || unit.movesLeft <= 0 || unit.rooted
+                    : unit.hasAttacked || unit.movesLeft < 0.1 || unit.rooted
                     ? 'Spawn Broodling (Next Turn)'
                     : spawnableCount === 0
                     ? 'Spawn Broodling (Blocked)'
@@ -721,6 +735,17 @@ export function BottomPanel({
                 <span>Fortify (+15 HP)</span>
               </button>
             )}
+            {canSkipUnit && (
+              <button
+                type="button"
+                onClick={() => (onSkipUnit ? onSkipUnit(unit) : onSkipSmartAction())}
+                title="Skip remaining movement for this unit this turn"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xs border border-[#4a3b20] bg-[#12161e] text-[11px] sm:text-xs font-semibold text-[#b8a98a] hover:border-[#c59b49] hover:text-[#f3ecdd] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <SkipForward className="w-3.5 h-3.5 text-[#e2be73] shrink-0" />
+                <span>Skip</span>
+              </button>
+            )}
             {hasFriendlyCityUnderUnit && selectedCity && (
               <>
                 <button
@@ -748,7 +773,14 @@ export function BottomPanel({
   };
 
   const renderCityPanel = (city: CityData) => {
-    const recruitOptions = getCityRecruitOptions(playerState, city, grid, tradeRoutes, resourceSummary);
+    const recruitOptions = getCityRecruitOptions(
+      playerState,
+      city,
+      grid,
+      tradeRoutes,
+      resourceSummary,
+      happinessSummary
+    );
     const militaryOptions = recruitOptions.filter((o) => !o.blueprint.isCivilian);
     const civilianOptions = recruitOptions.filter((o) => o.blueprint.isCivilian);
     const cityOut = getCityOutput(
@@ -763,6 +795,10 @@ export function BottomPanel({
     );
     const goldCost = getCityGoldUpgradeCost(city);
     const defCost = getCityDefenseUpgradeCost(city);
+    const isOccupiedAnnexed = isCityOccupiedUnpacified(city, playerFaction);
+    const courthouseCost = isOccupiedAnnexed
+      ? getCityCourthouseCost(city, tradeRoutes, playerState, grid, happinessSummary)
+      : 0;
     const isOccupied = garrisonedUnit !== null;
     const unlockedBuildings = getUnlockedBuildings(playerState);
     const techBonuses = computeTechBonuses(playerFaction, playerState.researchedTechIds);
@@ -871,8 +907,22 @@ export function BottomPanel({
                 </span>
               )}
               {happinessSummary.isUnhappy && (
-                <span className="text-[#fca5a5]" title="Empire Unhappy (-33% Food & Production)">
-                  · Unhappy -33%
+                <span
+                  className={
+                    happinessSummary.unhappyTier === 3
+                      ? 'text-[#f87171]'
+                      : happinessSummary.unhappyTier === 2
+                      ? 'text-[#fb923c]'
+                      : 'text-[#facc15]'
+                  }
+                  title={happinessSummary.unhappyLabel}
+                >
+                  ·{' '}
+                  {happinessSummary.unhappyTier === 3
+                    ? 'Revolt!'
+                    : happinessSummary.unhappyTier === 2
+                    ? 'Very Unhappy'
+                    : 'Unhappy -75% Food'}
                 </span>
               )}
             </div>
@@ -888,6 +938,17 @@ export function BottomPanel({
               <SlidersHorizontal className="w-3 h-3 shrink-0" />
               <span>Citizens &amp; Tiles</span>
             </button>
+            {isOccupiedAnnexed && onBuildCourthouse && (
+              <button
+                type="button"
+                disabled={isAiTurn || playerState.gold < courthouseCost}
+                onClick={() => onBuildCourthouse(city)}
+                title="Pacify conquered city with a Courthouse (reduces city unhappiness from -5 to -3 and pop penalty from -1.34 to -1)"
+                className="min-h-[34px] md:min-h-0 px-2.5 md:px-2 py-1 rounded-xs text-[11px] font-semibold border border-[#fbbf24]/80 bg-[#2a210f] text-[#fde68a] hover:border-[#fde68a] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+              >
+                Courthouse ({courthouseCost}G)
+              </button>
+            )}
             <button
               type="button"
               disabled={isAiTurn || playerState.gold < goldCost}
@@ -1033,6 +1094,8 @@ export function BottomPanel({
                   title={
                     unlocked
                       ? `${bp.name} — ${bp.roleLabel}`
+                      : bp.slot === 'settler'
+                      ? 'Cannot train Settlers while Empire is Very Unhappy (Happiness ≤ -10)'
                       : `${bp.name} requires ${opt.requiredTechName ?? 'Coastal City'}`
                   }
                   className={`inline-flex items-center gap-1.5 min-h-[28px] px-2 py-0.5 rounded-xs border text-[11px] transition-colors whitespace-nowrap shrink-0 ${
@@ -1043,7 +1106,11 @@ export function BottomPanel({
                 >
                   <span className="font-display font-semibold">{bp.name}</span>
                   <span className="font-mono-num text-[#e2be73]">
-                    {unlocked ? `${bp.cost}G` : opt.requiredTechName ?? 'Locked'}
+                    {unlocked
+                      ? `${bp.cost}G`
+                      : bp.slot === 'settler'
+                      ? 'Unhappy ≤-10'
+                      : opt.requiredTechName ?? 'Locked'}
                   </span>
                 </button>
               );
@@ -1074,7 +1141,8 @@ export function BottomPanel({
                   city,
                   tradeRoutes,
                   playerState,
-                  grid
+                  grid,
+                  happinessSummary
                 );
                 const canBuild = !isAiTurn && playerState.gold >= discountedCost;
                 return (
