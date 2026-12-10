@@ -2,50 +2,62 @@ import { computeDoctrineBonuses, DOCTRINES, getDoctrineAlignment } from '../data
 import { getResolvedTechNode, getTechRushGoldCost, TECH_NODE_MAP } from '../data/techTreeData';
 import { WORLD_WONDERS } from '../data/wonders';
 import {
+  calculateCombatPreview,
+  CombatOutcome,
+  plunderTraderOnHex,
+  resolveUnitAttack,
+} from './combatSystem';
+import {
   ASCENSION_GOLD_COST,
   BRIDGE_BUILD_GOLD_COST,
   buildBridgeOnHex,
   buildRoadWithBuilder,
   buildTileImprovement,
-  calculateCombatPreview,
+  buyTileForCity,
   canBuilderBuildRoad,
   canCityBuildWonder,
   canSettlerFoundCity,
   CARAVAN_TRADE_RANGE,
   checkAndTriggerAncientRuin,
   clearRogueCampIfPresent,
-  CombatOutcome,
   constructCityBuilding,
   createRogueBanditUnit,
   createUnitFromBlueprint,
   createVoidDemonUnit,
   declareWarBetween,
+  denounceFaction,
   ECONOMIC_VICTORY_GOLD,
   ECONOMIC_VICTORY_INCOME,
   endFactionTurn,
   establishTradeRoute,
   findOpenAdjacentHexForRift,
+  formDefensiveCoalition,
   foundCityWithSettler,
   getAvailableTechIds,
   getBridgeableWaterHexes,
   getBuilderTileImprovementOption,
+  getBuyableTilesForCity,
   getCityBuildingOrCivilianCost,
   getCityDefenseUpgradeCost,
   getCityGoldUpgradeCost,
   getCityRecruitOptions,
+  getDiplomaticRelationship,
+  getFactionHappinessSummary,
   getFactionIncome,
   getFactionMilitaryStrength,
+  getFactionResourceSummary,
   getOriginCityForTrader,
   getRelation,
   getSpawnBroodlingHexes,
+  getUnitUpgradeInfo,
   getUnlockedBuildings,
   getValidTradeDestinations,
-  plunderTraderOnHex,
+  nextId,
   recomputeFactionVisibility,
-  resolveUnitAttack,
   rushTechWithGold,
   selectFactionDoctrine,
   setActiveTech,
+  setCityFocus,
   spawnBroodlingOnHex,
   startAscensionMonument,
   startFactionTurn,
@@ -53,9 +65,10 @@ import {
   syncAllDiscoveries,
   TRADE_SHIP_RANGE,
   transferCityTerritoryOwnership,
+  upgradeUnitToNextEra,
   WorldState,
 } from './engine';
-import { CIVILIAN_BLUEPRINTS, computeTechBonuses } from './factions';
+import { CIVILIAN_BLUEPRINTS, computeTechBonuses, FACTIONS } from './factions';
 import {
   areFactionsAtWar,
   areUnitsHostile,
@@ -81,6 +94,7 @@ export interface AiEvent {
     | 'wonder_completed'
     | 'wonder_refund'
     | 'recruit'
+    | 'upgrade'
     | 'spawn'
     | 'move'
     | 'attack'
@@ -90,13 +104,17 @@ export interface AiEvent {
     | 'growth'
     | 'war_declared'
     | 'peace_signed'
+    | 'denounce'
+    | 'coalition'
     | 'trade_route'
     | 'plunder';
   factionId: FactionId;
   targetFactionId?: FactionId;
+  targetFactionName?: string;
   techName?: string;
   doctrineName?: string;
   buildingName?: string;
+  unitName?: string;
   cityName?: string;
   destCityName?: string;
   traderName?: string;
@@ -117,6 +135,7 @@ type AiVictoryGoal = 'science' | 'economic' | 'domination';
 
 function evaluateAiVictoryGoal(world: WorldState, aiId: FactionId): AiVictoryGoal {
   const fState = world.factions[aiId];
+  const personality = FACTIONS[aiId].personality;
   const bonuses = computeTechBonuses(aiId, fState.researchedTechIds);
   const income = getFactionIncome(world, aiId);
   const ownedCities = world.cities.filter((c) => c.owner === aiId);
@@ -137,20 +156,22 @@ function evaluateAiVictoryGoal(world: WorldState, aiId: FactionId): AiVictoryGoa
   if (
     fState.gold >= 1200 ||
     income.gold >= 115 ||
-    ((aiId === 'terran' || aiId === 'ironforge') && income.gold >= 85 && ownedCities.length >= 2)
+    (personality.tradeWeight >= 1.15 && income.gold >= 80 && ownedCities.length >= 2)
   ) {
     return 'economic';
   }
   // If high era / science output, pursue Science Victory
-  if (fState.era >= 4 && income.science >= 55 && aiStr >= maxRivalStr * 0.85) {
+  if (fState.era >= 4 && income.science >= 55 && aiStr >= maxRivalStr * 0.8) {
     return 'science';
   }
   // If militarily ahead or holding 2+ capitals, press Domination
   const heldCapitals = world.cities.filter((c) => c.isCapital && c.owner === aiId).length;
-  if (heldCapitals >= 2 || aiStr > maxRivalStr * 1.15) {
+  if (heldCapitals >= 2 || (aiStr > maxRivalStr * 1.12 && personality.aggression >= 0.95)) {
     return 'domination';
   }
-  return aiId === 'sylvan' || aiId === 'necropolis' ? 'science' : 'domination';
+  if (personality.scienceWeight >= 1.2) return 'science';
+  if (personality.tradeWeight >= 1.25 && ownedCities.length >= 2) return 'economic';
+  return 'domination';
 }
 
 function chooseAiDoctrine(
@@ -185,6 +206,7 @@ function chooseBestNextTech(
   goal: AiVictoryGoal = 'domination'
 ): string | null {
   const fState = world.factions[aiId];
+  const personality = FACTIONS[aiId].personality;
   const available = getAvailableTechIds(fState);
   if (available.length === 0) return null;
 
@@ -195,20 +217,24 @@ function chooseBestNextTech(
     // Prefer lower/current-era techs first, then push into next era
     score += (6 - node.era) * 20;
     if (node.era > fState.era) {
-      score += 26; // Eager to unlock next Era tier when ready
+      score += 24 * personality.scienceWeight; // Eager to unlock next Era tier when ready
     }
     if (node.row === 5 && node.era <= fState.era + 1) {
-      score += goal === 'economic' ? 36 : goal === 'science' ? 26 : 18;
+      score += Math.round((goal === 'economic' ? 36 : goal === 'science' ? 24 : 18) * personality.tradeWeight);
     }
     if (node.row === 7) {
-      score += goal === 'science' ? 42 : node.era === 2 || node.era === 3 ? 28 : 16;
+      score += Math.round((goal === 'science' ? 42 : node.era === 2 || node.era === 3 ? 28 : 16) * personality.scienceWeight);
     }
     if (id === 't_e5_heritage' && goal === 'science') {
       score += 55;
     }
-    if (node.row === 1 || node.row === 3) score += goal === 'domination' ? 22 : 14;
-    if (node.row === 2 || node.row === 4) score += ownedCitiesCount >= 2 ? 15 : 9;
-    if (node.row === 6 && node.era <= 3) score += 11;
+    if (node.row === 1 || node.row === 3) {
+      score += Math.round((goal === 'domination' ? 22 : 14) * personality.aggression);
+    }
+    if (node.row === 2 || node.row === 4) {
+      score += Math.round((ownedCitiesCount >= 2 ? 15 : 9) * (0.6 + personality.aggression * 0.4));
+    }
+    if (node.row === 6 && node.era <= 3) score += Math.round(11 * personality.wonderWeight);
 
     if (fState.doctrine === 'crimson_crusade' && (node.row === 1 || node.row === 3 || node.row === 6)) {
       score += 14;
@@ -486,9 +512,34 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
     }
   }
 
-  // 2. City Management: Construct 1 unlocked Building per city, Recruit military & civilians, Upgrade Market/Walls
+  // 2. Unit Upgrades (Gold Era Advancement inside friendly borders) & City Management
+  const personality = FACTIONS[aiId].personality;
   currentUnits = world.units.filter((u) => !u.isRogue && u.factionId === aiId && u.hp > 0);
+  if (!savingForAscension && !savingForEconomic) {
+    const upgradableUnits = currentUnits
+      .filter((u) => !isCivilianUnit(u) && !u.isMinion)
+      .sort((a, b) => b.veterancy - a.veterancy || b.xp - a.xp);
+    for (const u of upgradableUnits) {
+      const upInfo = getUnitUpgradeInfo(world, u);
+      if (upInfo?.canUpgrade && fState.gold >= upInfo.goldCost + 35) {
+        const upRes = upgradeUnitToNextEra(world, u);
+        if (upRes.ok) {
+          events.push({
+            type: 'upgrade',
+            factionId: aiId,
+            unit: u,
+            unitName: upRes.newName,
+            toCol: u.col,
+            toRow: u.row,
+          });
+        }
+      }
+    }
+  }
+
   const unlockedBuildings = getUnlockedBuildings(fState);
+  const maxAiCities = Math.max(3, Math.min(5, Math.round(2.5 + personality.expansion * 1.4)));
+  const maxAiCombatUnits = Math.min(14, Math.round(9 + personality.aggression * 2.5));
 
   for (const city of ownedCities) {
     if (
@@ -514,7 +565,7 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
       });
       const targetB = sortedBuildings[0];
       const buildingCost = targetB
-        ? getCityBuildingOrCivilianCost(targetB.cost, city, world.tradeRoutes, fState)
+        ? getCityBuildingOrCivilianCost(targetB.cost, city, world.tradeRoutes, fState, world.grid)
         : 0;
       if (targetB && fState.gold >= buildingCost + 45) {
         if (constructCityBuilding(world, city, targetB.id)) {
@@ -526,6 +577,33 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
             toRow: city.row,
           });
         }
+      }
+    }
+
+    // AI Citizen Focus & Strategic/Luxury Tile Purchase
+    const aiHap = getFactionHappinessSummary(world, aiId);
+    const aiRes = getFactionResourceSummary(world, aiId);
+    if (aiHap.isUnhappy || (city.population ?? 1) < 3) {
+      setCityFocus(world, city, 'food');
+    } else if (victoryGoal === 'economic') {
+      setCityFocus(world, city, 'gold');
+    } else if (victoryGoal === 'science') {
+      setCityFocus(world, city, 'science');
+    } else {
+      setCityFocus(world, city, 'balanced');
+    }
+
+    if (fState.gold >= 135 && !savingForAscension) {
+      const buyOpts = getBuyableTilesForCity(world, city).filter((opt) => {
+        const res = opt.tile.resource;
+        if (!res) return false;
+        if (res === 'iron' || res === 'mithril' || res === 'warhorses') {
+          return (aiRes.strategic[res]?.supply ?? 0) < 3;
+        }
+        return aiHap.netHappiness <= 4 && (aiRes.luxuries[res] ?? 0) === 0;
+      });
+      if (buyOpts.length > 0 && fState.gold >= buyOpts[0].cost + 75) {
+        buyTileForCity(world, city, buyOpts[0].tile.col, buyOpts[0].tile.row);
       }
     }
 
@@ -542,25 +620,29 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
       CIVILIAN_BLUEPRINTS.builder.cost,
       city,
       world.tradeRoutes,
-      fState
+      fState,
+      world.grid
     );
     const settlerCost = getCityBuildingOrCivilianCost(
       CIVILIAN_BLUEPRINTS.settler.cost,
       city,
       world.tradeRoutes,
-      fState
+      fState,
+      world.grid
     );
     const caravanCost = getCityBuildingOrCivilianCost(
       CIVILIAN_BLUEPRINTS.caravan.cost,
       city,
       world.tradeRoutes,
-      fState
+      fState,
+      world.grid
     );
     const tradeShipCost = getCityBuildingOrCivilianCost(
       CIVILIAN_BLUEPRINTS.trade_ship.cost,
       city,
       world.tradeRoutes,
-      fState
+      fState,
+      world.grid
     );
 
     const shipMaxRange = TRADE_SHIP_RANGE + docBonuses.tradeRangeBonus;
@@ -590,9 +672,11 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
 
     let recruitedThisCity = false;
 
-    const maxAiTraderCap = Math.min(5, Math.max(2, ownedCities.length + 1));
+    const maxAiTraderCap = Math.min(6, Math.max(2, Math.round(ownedCities.length + personality.tradeWeight)));
     const traderGoldCushion =
-      fState.doctrine === 'golden_mercantile' || victoryGoal === 'economic' ? 15 : 28;
+      fState.doctrine === 'golden_mercantile' || victoryGoal === 'economic' || personality.tradeWeight >= 1.2
+        ? 15
+        : 28;
     const minDefendersForTrade = activeTraders === 0 ? 1 : 2;
 
     // Prioritize a Builder if cities need tile improvements and military is established
@@ -630,7 +714,7 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
       !occupied &&
       combatUnitsCount >= 2 &&
       activeSettlers === 0 &&
-      ownedCities.length < 4 &&
+      ownedCities.length < maxAiCities &&
       fState.gold >= settlerCost + 45 &&
       findValidSettleSites(world, aiId).length > 0
     ) {
@@ -686,37 +770,13 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
       newTrader.hasAttacked = true;
       world.units.push(newTrader);
       currentUnits.push(newTrader);
-
-      // Immediately commission the highest-yield valid trade route
-      const destOptions = getValidTradeDestinations(world, city, newTrader);
-      if (destOptions.length > 0) {
-        const sortedDests = [...destOptions].sort((a, b) => {
-          const scoreA = a.goldPerTurn * 1.4 + a.sciencePerTurn * 1.3 + a.foodPerTurn + a.productionPerTurn;
-          const scoreB = b.goldPerTurn * 1.4 + b.sciencePerTurn * 1.3 + b.foodPerTurn + b.productionPerTurn;
-          return scoreB - scoreA;
-        });
-        const bestDest = sortedDests[0];
-        const route = establishTradeRoute(world, newTrader, city, bestDest.city.id);
-        if (route) {
-          events.push({
-            type: 'trade_route',
-            factionId: aiId,
-            unit: newTrader,
-            cityName: city.name,
-            destCityName: bestDest.city.name,
-            toCol: city.col,
-            toRow: city.row,
-          });
-        }
-      } else {
-        events.push({
-          type: 'recruit',
-          factionId: aiId,
-          unit: newTrader,
-          toCol: city.col,
-          toRow: city.row,
-        });
-      }
+      events.push({
+        type: 'recruit',
+        factionId: aiId,
+        unit: newTrader,
+        toCol: city.col,
+        toRow: city.row,
+      });
       recruitedThisCity = true;
     }
 
@@ -724,12 +784,14 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
       (savingForAscension || savingForEconomic) && combatUnitsCount >= 3;
 
     if (!recruitedThisCity && !skipNonEssentialSpend) {
+      const resourceSummaryNow = getFactionResourceSummary(world, aiId);
       const recruitOptions = getCityRecruitOptions(
         fState,
         city,
         world.grid,
-        world.tradeRoutes
-      ).filter((opt) => opt.unlocked && !opt.blueprint.isCivilian);
+        world.tradeRoutes,
+        resourceSummaryNow
+      ).filter((opt) => opt.unlocked && opt.hasStrategicResource !== false && !opt.blueprint.isCivilian);
 
       const frontlineCount = currentUnits.filter((u) => !isCivilianUnit(u) && u.range === 1).length;
       const backlineCount = currentUnits.filter((u) => !isCivilianUnit(u) && u.range > 1).length;
@@ -760,7 +822,7 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
       if (preferGoldUpgradeForEcon) {
         fState.gold -= getCityGoldUpgradeCost(city);
         city.goldLevel += 1;
-      } else if (!occupied && chosenOpt && fState.gold >= chosenOpt.blueprint.cost && combatUnitsCount < 12) {
+      } else if (!occupied && chosenOpt && fState.gold >= chosenOpt.blueprint.cost && combatUnitsCount < maxAiCombatUnits) {
         fState.gold -= chosenOpt.blueprint.cost;
         const newUnit = createUnitFromBlueprint(
           aiId,
@@ -818,8 +880,9 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
 
     const wonderBuffer =
       world.difficulty === 'emperor' || world.difficulty === 'warlord' ? 20 : 40;
-    const wonderChance =
-      world.difficulty === 'emperor' ? 0.96 : world.difficulty === 'warlord' ? 0.92 : 0.85;
+    const baseWonderChance =
+      world.difficulty === 'emperor' ? 0.92 : world.difficulty === 'warlord' ? 0.86 : 0.78;
+    const wonderChance = Math.min(0.98, baseWonderChance * personality.wonderWeight);
 
     for (const candidateCity of candidateCities) {
       const buildableWonders = WORLD_WONDERS.filter(
@@ -859,7 +922,7 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
     }
   }
 
-  // 2b. Diplomacy Evaluation: Declare War on close or weaker discovered rivals; settle losing AI-vs-AI wars
+  // 2b. Diplomacy Evaluation: Warmonger Denouncements, Defensive Coalitions, Personality-Driven War & Peace
   const crisisActive = Boolean(world.crisis?.triggered && !world.crisis.resolved);
   const activeRivals = [world.playerFaction, ...world.aiFactions].filter(
     (fid) => fid !== aiId && !world.factions[fid]?.isEliminated
@@ -872,10 +935,96 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
   for (const rivalId of activeRivals) {
     const rel = getRelation(world, aiId, rivalId);
     if (!rel.discovered) continue;
-    const docAlign = getDoctrineAlignment(fState.doctrine, world.factions[rivalId]?.doctrine);
+    const rivalState = world.factions[rivalId];
+    const docAlign = getDoctrineAlignment(fState.doctrine, rivalState?.doctrine);
+    const rivalWarmonger = rivalState?.warmongerPenalty ?? 0;
+    const perceivedThreat = rivalWarmonger * personality.warmongerSensitivity;
+    const dipSummary = getDiplomaticRelationship(world, aiId, rivalId);
 
     if (rel.status === 'peace') {
-      if ((docAlign === 'same' || crisisActive) && !rel.openBorders && Math.random() < 0.65) {
+      // Denounce severe warmongers (cancels mutual Trade Routes & Open Borders)
+      if (
+        !(rivalState?.denouncedBy ?? []).includes(aiId) &&
+        (perceivedThreat >= 32 || (rivalWarmonger >= 22 && dipSummary.score <= -28))
+      ) {
+        const denRes = denounceFaction(world, aiId, rivalId);
+        if (denRes.ok && capitalOrFirstCity) {
+          const actorName = FACTIONS[aiId].name;
+          const targetName = FACTIONS[rivalId].name;
+          events.push({
+            type: 'denounce',
+            factionId: aiId,
+            targetFactionId: rivalId,
+            targetFactionName: targetName,
+            toCol: capitalOrFirstCity.col,
+            toRow: capitalOrFirstCity.row,
+            announcement: {
+              id: nextId('news'),
+              kind: 'denouncement',
+              title: `${actorName} Denounced ${targetName}`,
+              subtitle:
+                denRes.cancelledRoutes > 0
+                  ? `Warmongering condemned — ${denRes.cancelledRoutes} trade route(s) & borders severed.`
+                  : 'Diplomatic ties severed over territorial aggression.',
+              factionId: aiId,
+              col: capitalOrFirstCity.col,
+              row: capitalOrFirstCity.row,
+              turn: world.turn,
+            },
+          });
+        }
+      }
+
+      // Form Defensive Coalitions against mutual threats / notorious warmongers
+      const commonThreatExists = activeRivals.some(
+        (otherId) =>
+          otherId !== rivalId &&
+          ((world.factions[otherId]?.warmongerPenalty ?? 0) >= 40 ||
+            areFactionsAtWar(world.diplomacy, aiId, otherId) ||
+            areFactionsAtWar(world.diplomacy, rivalId, otherId))
+      );
+      const isDenouncedEither =
+        Boolean(rivalState?.denouncedBy?.includes(aiId)) ||
+        Boolean(fState.denouncedBy?.includes(rivalId));
+
+      if (
+        commonThreatExists &&
+        !isDenouncedEither &&
+        perceivedThreat < 24 &&
+        (dipSummary.score >= 5 || docAlign === 'same' || crisisActive) &&
+        !(fState.coalitionWith ?? []).includes(rivalId) &&
+        Math.random() < 0.72
+      ) {
+        if (formDefensiveCoalition(world, aiId, rivalId) && capitalOrFirstCity) {
+          const actorName = FACTIONS[aiId].name;
+          const partnerName = FACTIONS[rivalId].name;
+          events.push({
+            type: 'coalition',
+            factionId: aiId,
+            targetFactionId: rivalId,
+            targetFactionName: partnerName,
+            toCol: capitalOrFirstCity.col,
+            toRow: capitalOrFirstCity.row,
+            announcement: {
+              id: nextId('news'),
+              kind: 'coalition_formed',
+              title: `Defensive Coalition: ${actorName} & ${partnerName}`,
+              subtitle: 'United pact forged with Open Borders to deter warmongers.',
+              factionId: aiId,
+              col: capitalOrFirstCity.col,
+              row: capitalOrFirstCity.row,
+              turn: world.turn,
+            },
+          });
+        }
+      }
+
+      if (
+        !isDenouncedEither &&
+        (docAlign === 'same' || crisisActive) &&
+        !rel.openBorders &&
+        Math.random() < 0.65
+      ) {
         rel.openBorders = true;
       }
 
@@ -889,28 +1038,47 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
       const expandedTooClose =
         !crisisActive &&
         docAlign !== 'same' &&
+        !(fState.coalitionWith ?? []).includes(rivalId) &&
         ownedCities.some((oc) =>
           rivalCities.some((rc) => hexDistance(oc, rc) <= borderThreshold)
         );
       const alreadyAtWar = activeRivals.some((other) => areFactionsAtWar(world.diplomacy, aiId, other));
 
+      // Coalition partners join defensive wars against aggressors
+      const coalitionPartnerAtWar = (fState.coalitionWith ?? []).some(
+        (partnerId) =>
+          !world.factions[partnerId]?.isEliminated &&
+          areFactionsAtWar(world.diplomacy, partnerId, rivalId)
+      );
+      const warmongerContainmentWar =
+        perceivedThreat >= 52 && aiStr >= rivalStr * 0.85 && !alreadyAtWar;
+
+      const aggrFactor = Math.max(0.65, Math.min(1.45, personality.aggression));
+      const strRatioNeeded =
+        (docAlign === 'same' ? 1.9 : docAlign === 'opposed' ? 1.0 : 1.28) / aggrFactor;
+
       const rivalLooksWeak = crisisActive
         ? docAlign === 'opposed' && aiStr > rivalStr * 1.75 && !alreadyAtWar
-        : docAlign === 'same'
-        ? aiStr > rivalStr * 1.9 && world.turn >= 22 && !alreadyAtWar
-        : docAlign === 'opposed'
-        ? aiStr > rivalStr * 1.0 && !alreadyAtWar
-        : aiStr > rivalStr * 1.25 && !alreadyAtWar;
+        : !(fState.coalitionWith ?? []).includes(rivalId) &&
+          aiStr > rivalStr * strRatioNeeded &&
+          !alreadyAtWar;
 
+      const baseLateTurn = docAlign === 'same' ? 28 : docAlign === 'opposed' ? 10 : 14;
+      const lateTurnThreshold = Math.round(baseLateTurn / aggrFactor);
       const lateGamePush =
         !crisisActive &&
-        (docAlign === 'same'
-          ? world.turn >= 28 && !alreadyAtWar
-          : docAlign === 'opposed'
-          ? world.turn >= 10 && !alreadyAtWar
-          : world.turn >= 14 && !alreadyAtWar);
+        !(fState.coalitionWith ?? []).includes(rivalId) &&
+        personality.aggression >= 0.85 &&
+        world.turn >= lateTurnThreshold &&
+        !alreadyAtWar;
 
-      if (expandedTooClose || rivalLooksWeak || lateGamePush) {
+      if (
+        coalitionPartnerAtWar ||
+        warmongerContainmentWar ||
+        expandedTooClose ||
+        rivalLooksWeak ||
+        lateGamePush
+      ) {
         if (declareWarBetween(world, aiId, rivalId) && capitalOrFirstCity) {
           events.push({
             type: 'war_declared',
@@ -1146,24 +1314,14 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
                   toRow: newCity.row,
                 });
               }
-            } else if (
-              world.grid[unit.row]?.[unit.col]?.owner === aiId &&
-              canBuilderBuildRoad(world, unit).ok
-            ) {
-              buildRoadWithBuilder(world, unit);
             }
           }
-        } else if (
-          world.grid[unit.row]?.[unit.col]?.owner === aiId &&
-          canBuilderBuildRoad(world, unit).ok
-        ) {
-          buildRoadWithBuilder(world, unit);
         }
       }
       continue;
     }
 
-    // 3b. Builder AI: Construct Farm/Mine/Mana Shrine on current tile or march to unimproved territory tile
+    // 3b. Builder AI: Construct Farm/Mine/Mana Shrine or Roads on owned territory tiles
     if (unit.slot === 'builder') {
       const curAction = getBuilderTileImprovementOption(world, unit);
       if (curAction) {
@@ -1194,8 +1352,8 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
         );
         const improvableTargets = findImprovableTargets(world, aiId);
         if (reachable.size > 0 && improvableTargets.length > 0) {
-          let bestMove: { col: number; row: number; score: number } | null = null;
-          reachable.forEach((_cost, key) => {
+          let bestMove: { col: number; row: number; score: number; cost: number } | null = null;
+          reachable.forEach((cost, key) => {
             const [cStr, rStr] = key.split(',');
             const col = Number(cStr);
             const row = Number(rStr);
@@ -1206,16 +1364,16 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
             }
             const score = (direct ? 180 + direct.score : 0) - minDist * 14;
             if (!bestMove || score > bestMove.score) {
-              bestMove = { col, row, score };
+              bestMove = { col, row, score, cost };
             }
           });
           if (bestMove) {
-            const chosen = bestMove as { col: number; row: number; score: number };
+            const chosen = bestMove as { col: number; row: number; score: number; cost: number };
             const fromCol = unit.col;
             const fromRow = unit.row;
             unit.col = chosen.col;
             unit.row = chosen.row;
-            unit.movesLeft = 0;
+            unit.movesLeft = Math.max(0, Number((unit.movesLeft - chosen.cost).toFixed(2)));
             events.push({
               type: 'move',
               factionId: aiId,
@@ -1238,6 +1396,51 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
                   toRow: unit.row,
                 });
               }
+            } else if (
+              world.grid[unit.row]?.[unit.col]?.owner === aiId &&
+              canBuilderBuildRoad(world, unit).ok
+            ) {
+              buildRoadWithBuilder(world, unit);
+            }
+          }
+        } else if (
+          world.grid[unit.row]?.[unit.col]?.owner === aiId &&
+          canBuilderBuildRoad(world, unit).ok
+        ) {
+          buildRoadWithBuilder(world, unit);
+        } else if (reachable.size > 0) {
+          // Move toward an unroaded owned land hex to build a road
+          let bestRoadStep: { col: number; row: number; score: number; cost: number } | null = null;
+          reachable.forEach((cost, key) => {
+            const [cStr, rStr] = key.split(',');
+            const col = Number(cStr);
+            const row = Number(rStr);
+            const t = world.grid[row]?.[col];
+            if (!t || t.owner !== aiId || t.hasRoad) return;
+            if (t.terrain !== 'plains' && t.terrain !== 'forest' && t.terrain !== 'marsh') return;
+            const score = 50 - (capitalOrFirstCity ? hexDistance({ col, row }, capitalOrFirstCity) : 0);
+            if (!bestRoadStep || score > bestRoadStep.score) {
+              bestRoadStep = { col, row, score, cost };
+            }
+          });
+          if (bestRoadStep) {
+            const chosen = bestRoadStep as { col: number; row: number; score: number; cost: number };
+            const fromCol = unit.col;
+            const fromRow = unit.row;
+            unit.col = chosen.col;
+            unit.row = chosen.row;
+            unit.movesLeft = Math.max(0, Number((unit.movesLeft - chosen.cost).toFixed(2)));
+            events.push({
+              type: 'move',
+              factionId: aiId,
+              unit,
+              fromCol,
+              fromRow,
+              toCol: chosen.col,
+              toRow: chosen.row,
+            });
+            if (canBuilderBuildRoad(world, unit).ok) {
+              buildRoadWithBuilder(world, unit);
             }
           }
         }
@@ -1316,6 +1519,14 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
           world.crisis?.portals
         );
         if (retreatReach.size > 0) {
+          const friendlyMedics = world.units.filter(
+            (mu) =>
+              mu.id !== unit.id &&
+              !mu.isRogue &&
+              mu.factionId === aiId &&
+              mu.hp > 0 &&
+              ((mu.promotions ?? []).includes('medic') || mu.slot === 'unique')
+          );
           let bestRetreat: { col: number; row: number; score: number } | null = null;
           retreatReach.forEach((_cost, key) => {
             const [cStr, rStr] = key.split(',');
@@ -1330,12 +1541,16 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
               (mn, eu) => Math.min(mn, hexDistance({ col, row }, eu)),
               12
             );
+            const nearMedic = friendlyMedics.some(
+              (mu) => hexDistance({ col, row }, mu) <= 1
+            );
             let score =
-              (isFriendlyCity ? 240 : 0) +
+              (isFriendlyCity ? 245 : 0) +
+              (nearMedic ? 85 : 0) +
               (t?.owner === aiId ? 115 : 0) +
-              Math.min(6, minEnemyDist) * 18 -
+              Math.min(6, minEnemyDist) * 20 -
               minHomeDist * 16;
-            if (minEnemyDist <= 1) score -= 120;
+            if (minEnemyDist <= 1) score -= 140;
             if (t?.terrain === 'forest') score += 14;
             if (t?.terrain === 'mountain') score += 18;
             if (!bestRetreat || score > bestRetreat.score) {
@@ -1609,27 +1824,33 @@ export function executeAiFactionTurn(world: WorldState, aiId: FactionId): AiEven
             }
             // Ranged/Siege units strongly avoid stepping adjacent to hostile combat units
             if (unit.range > 1 && d === 1 && !isCivilianUnit(eu)) {
-              score -= 115;
+              score -= 175;
             }
           }
 
-          // Formation positioning: Melee in front, Ranged/Siege behind
-          if (unit.range === 1 && nearestEnemy && friendlyBackline.length > 0) {
+          // Formation positioning: Melee/Cavalry form a protective front screen; Ranged/Siege shelter behind
+          if (unit.range === 1 && nearestEnemy) {
             const myDistToEnemy = hexDistance({ col, row }, nearestEnemy);
-            const screensBackline = friendlyBackline.some(
-              (fb) =>
-                hexDistance({ col, row }, fb) <= 2 &&
-                myDistToEnemy < hexDistance(fb, nearestEnemy!)
+            if (friendlyBackline.length > 0) {
+              const screensBackline = friendlyBackline.some(
+                (fb) =>
+                  hexDistance({ col, row }, fb) <= 2 &&
+                  myDistToEnemy < hexDistance(fb, nearestEnemy!)
+              );
+              if (screensBackline) score += 75;
+            }
+            const adjacentShieldWall = friendlyFrontline.some(
+              (ff) => hexDistance({ col, row }, ff) === 1
             );
-            if (screensBackline) score += 42;
+            if (adjacentShieldWall) score += 28;
           } else if (unit.range > 1 && nearestEnemy && friendlyFrontline.length > 0) {
             const myDistToEnemy = hexDistance({ col, row }, nearestEnemy);
             const hasFrontScreen = friendlyFrontline.some(
               (ff) =>
                 hexDistance({ col, row }, ff) <= 2 &&
-                hexDistance(ff, nearestEnemy!) <= myDistToEnemy
+                hexDistance(ff, nearestEnemy!) < myDistToEnemy
             );
-            if (hasFrontScreen) score += 50;
+            if (hasFrontScreen && myDistToEnemy >= 2) score += 85;
           }
 
           for (const rift of activeRifts) {

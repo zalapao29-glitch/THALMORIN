@@ -1,4 +1,4 @@
-import { AttackVisualType } from '../game/types';
+import { AttackVisualType, UnitSlot } from '../game/types';
 
 class ProceduralSoundEffects {
   private ctx: AudioContext | null = null;
@@ -29,10 +29,10 @@ class ProceduralSoundEffects {
     return this.ctx;
   }
 
-  private playNoiseBurst(duration: number, filterFreq: number, volume: number) {
+  private playNoiseBurst(duration: number, filterFreq: number, volume: number, delay = 0) {
     const ctx = this.ensureContext();
     if (!ctx) return;
-    const now = ctx.currentTime;
+    const now = ctx.currentTime + delay;
     const bufferSize = Math.max(1, Math.floor(ctx.sampleRate * duration));
     const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
     const data = buffer.getChannelData(0);
@@ -70,6 +70,44 @@ class ProceduralSoundEffects {
     osc.stop(now + 0.065);
   }
 
+  /** Crisp dawn-bell & harmonic chord signaling start of player's turn */
+  public playTurnStartChime() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = [
+      { freq: 523.25, delay: 0, dur: 0.28, vol: 0.065 }, // C5
+      { freq: 659.25, delay: 0.075, dur: 0.3, vol: 0.07 }, // E5
+      { freq: 783.99, delay: 0.15, dur: 0.42, vol: 0.075 }, // G5
+      { freq: 1046.5, delay: 0.23, dur: 0.48, vol: 0.055 }, // C6
+    ];
+    for (const n of notes) {
+      const osc = ctx.createOscillator();
+      const overtone = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const start = now + n.delay;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n.freq, start);
+      overtone.type = 'triangle';
+      overtone.frequency.setValueAtTime(n.freq * 2, start);
+
+      const otGain = ctx.createGain();
+      otGain.gain.setValueAtTime(0.18, start);
+
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(n.vol, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + n.dur);
+
+      osc.connect(gain);
+      overtone.connect(otGain).connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      overtone.start(start);
+      osc.stop(start + n.dur + 0.03);
+      overtone.stop(start + n.dur + 0.03);
+    }
+  }
+
   /** Bright metallic gold coins chime */
   public playGoldCoinsChime() {
     const ctx = this.ensureContext();
@@ -95,54 +133,107 @@ class ProceduralSoundEffects {
     }
   }
 
-  /** Crisp unit marching footsteps */
-  public playUnitFootsteps() {
+  /** Crisp unit movement: infantry footsteps, cavalry hooves, caravan wheels, or naval wake */
+  public playUnitFootsteps(slot?: UnitSlot) {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    [0, 0.09].forEach((offset, idx) => {
+
+    if (slot === 'cavalry' || slot === 'caravan') {
+      // Rhythmic galloping hooves cadence
+      const beats = [
+        { offset: 0, freq: 240, vol: 0.085 },
+        { offset: 0.065, freq: 295, vol: 0.07 },
+        { offset: 0.15, freq: 225, vol: 0.09 },
+        { offset: 0.215, freq: 280, vol: 0.065 },
+      ];
+      for (const b of beats) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(b.freq, now + b.offset);
+        osc.frequency.exponentialRampToValueAtTime(75, now + b.offset + 0.045);
+        gain.gain.setValueAtTime(b.vol, now + b.offset);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + b.offset + 0.055);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start(now + b.offset);
+        osc.stop(now + b.offset + 0.06);
+        this.playNoiseBurst(0.035, 1350, 0.035, b.offset);
+      }
+      return;
+    }
+
+    if (slot === 'trade_ship') {
+      // Soft water wake whoosh
+      this.playNoiseBurst(0.2, 540, 0.06, 0);
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(idx === 0 ? 120 : 108, now + offset);
-      osc.frequency.exponentialRampToValueAtTime(46, now + offset + 0.07);
-      gain.gain.setValueAtTime(0.11, now + offset);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.08);
+      osc.frequency.setValueAtTime(160, now);
+      osc.frequency.exponentialRampToValueAtTime(95, now + 0.16);
+      gain.gain.setValueAtTime(0.05, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.18);
+      return;
+    }
+
+    // Standard armoured infantry marching boots
+    [0, 0.095].forEach((offset, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(idx === 0 ? 126 : 112, now + offset);
+      osc.frequency.exponentialRampToValueAtTime(46, now + offset + 0.075);
+      gain.gain.setValueAtTime(0.115, now + offset);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.085);
       osc.connect(gain).connect(ctx.destination);
       osc.start(now + offset);
-      osc.stop(now + offset + 0.085);
+      osc.stop(now + offset + 0.09);
+      this.playNoiseBurst(0.06, 880, 0.04, offset);
     });
-    this.playNoiseBurst(0.09, 900, 0.04);
   }
 
-  /** Sword, arrow, cannon, or arcane/magic attack impact */
+  /** Sword, arrow, cannon, or arcane/magic combat clash & impact */
   public playAttackImpact(visual: AttackVisualType) {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
 
     if (visual === 'sword') {
-      [1180, 1690].forEach((freq, i) => {
+      // Steel blade clash ring + heavy shield thud
+      [1180, 1740, 2420].forEach((freq, i) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
-        osc.type = 'sawtooth';
+        osc.type = i === 2 ? 'triangle' : 'sawtooth';
         osc.frequency.setValueAtTime(freq, now);
-        osc.frequency.exponentialRampToValueAtTime(freq * 0.55, now + 0.16);
-        gain.gain.setValueAtTime(0.06 / (i + 1), now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+        osc.frequency.exponentialRampToValueAtTime(freq * 0.62, now + 0.18);
+        gain.gain.setValueAtTime(0.065 / (i + 1), now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
         osc.connect(gain).connect(ctx.destination);
         osc.start(now);
-        osc.stop(now + 0.18);
+        osc.stop(now + 0.2);
       });
-      this.playNoiseBurst(0.12, 2600, 0.09);
+      const thud = ctx.createOscillator();
+      const thudGain = ctx.createGain();
+      thud.type = 'sine';
+      thud.frequency.setValueAtTime(140, now);
+      thud.frequency.exponentialRampToValueAtTime(48, now + 0.12);
+      thudGain.gain.setValueAtTime(0.14, now);
+      thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+      thud.connect(thudGain).connect(ctx.destination);
+      thud.start(now);
+      thud.stop(now + 0.14);
+      this.playNoiseBurst(0.14, 2800, 0.1);
     } else if (visual === 'arrow') {
-      this.playNoiseBurst(0.1, 1800, 0.07);
+      this.playNoiseBurst(0.1, 1950, 0.075);
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(520, now);
+      osc.frequency.setValueAtTime(560, now);
       osc.frequency.exponentialRampToValueAtTime(210, now + 0.09);
-      gain.gain.setValueAtTime(0.07, now);
+      gain.gain.setValueAtTime(0.075, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
       osc.connect(gain).connect(ctx.destination);
       osc.start(now);
@@ -199,21 +290,50 @@ class ProceduralSoundEffects {
     }
   }
 
-  /** Tech researched ascending arcane fanfare */
+  /** Architectural hammer strike + warm brass construction complete fanfare */
+  public playConstructionCompleteFanfare() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Anvil/masonry hammer strike
+    this.playNoiseBurst(0.07, 1600, 0.065, 0);
+    const notes = [
+      { freq: 261.63, delay: 0.03, dur: 0.18 }, // C4
+      { freq: 329.63, delay: 0.11, dur: 0.18 }, // E4
+      { freq: 392.0, delay: 0.19, dur: 0.34 }, // G4
+      { freq: 523.25, delay: 0.19, dur: 0.36 }, // C5 octave harmony
+    ];
+    for (const n of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const start = now + n.delay;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(n.freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.08, start + 0.014);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + n.dur);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + n.dur + 0.02);
+    }
+  }
+
+  /** Research Complete ascending crystalline chime */
   public playTechResearchedFanfare() {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const notes = [293.66, 369.99, 440.0, 587.33]; // D4, F#4, A4, D5
+    const notes = [293.66, 369.99, 440.0, 587.33, 739.99]; // D4, F#4, A4, D5, F#5
     notes.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      const start = now + idx * 0.065;
-      const dur = idx === notes.length - 1 ? 0.42 : 0.2;
-      osc.type = 'triangle';
+      const start = now + idx * 0.06;
+      const dur = idx === notes.length - 1 ? 0.45 : 0.22;
+      osc.type = idx >= 3 ? 'sine' : 'triangle';
       osc.frequency.setValueAtTime(freq, start);
       gain.gain.setValueAtTime(0.001, start);
-      gain.gain.linearRampToValueAtTime(0.085, start + 0.015);
+      gain.gain.linearRampToValueAtTime(0.08, start + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.001, start + dur);
       osc.connect(gain).connect(ctx.destination);
       osc.start(start);
@@ -221,7 +341,7 @@ class ProceduralSoundEffects {
     });
   }
 
-  /** Deep brassy war horn alert */
+  /** Deep brassy war horn alert (eras / crisis / major events) */
   public playWarHornAlert() {
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -246,6 +366,50 @@ class ProceduralSoundEffects {
       osc.start(now);
       osc.stop(now + 0.88);
     });
+  }
+
+  /** Urgent two-tone brass War Declaration horn + war-drum boom */
+  public playWarDeclarationHorn() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // War drum strike
+    const drum = ctx.createOscillator();
+    const drumGain = ctx.createGain();
+    drum.type = 'sine';
+    drum.frequency.setValueAtTime(115, now);
+    drum.frequency.exponentialRampToValueAtTime(38, now + 0.34);
+    drumGain.gain.setValueAtTime(0.2, now);
+    drumGain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+    drum.connect(drumGain).connect(ctx.destination);
+    drum.start(now);
+    drum.stop(now + 0.38);
+
+    // Dissonant minor-second-to-fifth brass blast
+    const blasts = [
+      { delay: 0, freqs: [130.81, 196.0], dur: 0.32 },
+      { delay: 0.24, freqs: [116.54, 174.61, 233.08], dur: 0.72 },
+    ];
+    for (const blast of blasts) {
+      blast.freqs.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const filter = ctx.createBiquadFilter();
+        const gain = ctx.createGain();
+        const t = now + blast.delay;
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(freq * 0.96, t);
+        osc.frequency.linearRampToValueAtTime(freq, t + 0.08);
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(1100, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.08 / (idx * 0.35 + 1), t + 0.06);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + blast.dur);
+        osc.connect(filter).connect(gain).connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + blast.dur + 0.03);
+      });
+    }
   }
 
   public playCityCapture() {

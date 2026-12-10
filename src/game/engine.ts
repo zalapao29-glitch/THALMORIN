@@ -9,8 +9,10 @@ import {
   CityBuildingDef,
   getResolvedTechNode,
   getTechRushGoldCost,
+  getUnitProgressionTier,
   TECH_NODE_MAP,
   TECH_TREE_NODES,
+  UnitProgressionTierDef,
 } from '../data/techTreeData';
 import { WONDER_BY_ID, WORLD_WONDERS, WonderDef } from '../data/wonders';
 import {
@@ -22,12 +24,9 @@ import {
 } from './factions';
 import {
   areFactionsAtWar,
-  areUnitsAllied,
   areUnitsHostile,
   getDiplomacyKey,
   getNeighbors,
-  getTerrainDefenseBonus,
-  getTerrainDefensePct,
   getUnitMoveCost,
   GRID_COLS,
   GRID_ROWS,
@@ -37,11 +36,51 @@ import {
   isCivilianUnit,
   isTraderUnit,
 } from './hexMath';
+import {
+  calculateCombatPreview,
+  CombatModifierTag,
+  CombatOutcome,
+  CombatPreview,
+  computeFactionWonderBonuses,
+  FactionWonderBonuses,
+  FLANKING_BONUS_PCT,
+  getUnitBlueprintForUnit,
+  isAdjacentToTerrain,
+  PlunderOutcome,
+  plunderTraderOnHex,
+  registerCombatWorldHooks,
+  resolveUnitAttack,
+  RIFT_DESTROY_GOLD,
+  RIFT_DESTROY_SCIENCE,
+  RIFT_DESTROY_SCORE,
+} from './combatSystem';
+import {
+  BUILDING_HAPPINESS_BONUS,
+  buyTileForCity,
+  FactionHappinessSummary,
+  FactionResourceSummary,
+  getBuyableTilesForCity,
+  getFactionHappinessSummary,
+  getFactionHappinessSummaryFromParts,
+  getFactionResourceSummary,
+  getFactionResourceSummaryFromParts,
+  getTileYields,
+  getUnitStrategicRequirement,
+  GOLDEN_AGE_DURATION_TURNS,
+  GOLDEN_AGE_TARGET_POINTS,
+  resetCityCitizenLocks,
+  resolveCityWorkedTiles,
+  resolveCityWorkedTilesFromGrid,
+  RESOURCE_DEFS,
+  setCityFocus,
+  toggleCityCitizenLock,
+} from './citySystem';
 import { CAPITAL_NAMES, generateBattleMap } from './mapGen';
 import {
   AbyssalRiftPortal,
   CityBuildingId,
   CityData,
+  CityFocus,
   CompletedWonderRecord,
   DifficultyTier,
   DiplomacyRelation,
@@ -57,6 +96,7 @@ import {
   PromotionId,
   RuinDiscoveryResult,
   RuinRewardType,
+  StrategicResourceId,
   TileImprovementType,
   TradeRoute,
   UnitBlueprint,
@@ -65,7 +105,46 @@ import {
   VictoryOutcome,
   VisibilityState,
   WonderId,
+  WorldState,
 } from './types';
+
+export type {
+  CombatModifierTag,
+  CombatOutcome,
+  CombatPreview,
+  FactionHappinessSummary,
+  FactionResourceSummary,
+  FactionWonderBonuses,
+  PlunderOutcome,
+  WorldState,
+};
+export {
+  BUILDING_HAPPINESS_BONUS,
+  buyTileForCity,
+  calculateCombatPreview,
+  computeFactionWonderBonuses,
+  FLANKING_BONUS_PCT,
+  getBuyableTilesForCity,
+  getFactionHappinessSummary,
+  getFactionResourceSummary,
+  getTileYields,
+  getUnitBlueprintForUnit,
+  getUnitStrategicRequirement,
+  GOLDEN_AGE_DURATION_TURNS,
+  GOLDEN_AGE_TARGET_POINTS,
+  isAdjacentToTerrain,
+  plunderTraderOnHex,
+  resetCityCitizenLocks,
+  resolveCityWorkedTiles,
+  resolveCityWorkedTilesFromGrid,
+  resolveUnitAttack,
+  RESOURCE_DEFS,
+  RIFT_DESTROY_GOLD,
+  RIFT_DESTROY_SCIENCE,
+  RIFT_DESTROY_SCORE,
+  setCityFocus,
+  toggleCityCitizenLock,
+};
 
 let uidCounter = 1;
 export function nextId(prefix: string): string {
@@ -92,7 +171,12 @@ export function syncIdCounterFromWorld(world: WorldState) {
       if (Number.isFinite(n) && n > maxNum) maxNum = n;
     }
   };
-  for (const c of world.cities) scan(c.id);
+  for (const c of world.cities) {
+    scan(c.id);
+    if (!c.cityFocus) c.cityFocus = 'balanced';
+    if (!Array.isArray(c.lockedCitizenKeys)) c.lockedCitizenKeys = [];
+    if (!Array.isArray(c.purchasedTileKeys)) c.purchasedTileKeys = [];
+  }
   for (const u of world.units) scan(u.id);
   if (!Array.isArray(world.tradeRoutes)) {
     world.tradeRoutes = [];
@@ -113,6 +197,11 @@ export function syncIdCounterFromWorld(world: WorldState) {
     if (fs) {
       if (fs.doctrine === undefined) fs.doctrine = null;
       if (fs.riftsDestroyed === undefined) fs.riftsDestroyed = 0;
+      if (fs.goldenAgePoints === undefined) fs.goldenAgePoints = 0;
+      if (fs.goldenAgeTurns === undefined) fs.goldenAgeTurns = 0;
+      if (fs.warmongerPenalty === undefined) fs.warmongerPenalty = 0;
+      if (!Array.isArray(fs.denouncedBy)) fs.denouncedBy = [];
+      if (!Array.isArray(fs.coalitionWith)) fs.coalitionWith = [];
     }
   }
   uidCounter = maxNum + 10;
@@ -127,28 +216,6 @@ export const CARAVAN_TRADE_RANGE = 6;
 export const TRADE_SHIP_RANGE = 10;
 export const CRISIS_TRIGGER_TURN = 80;
 export const CRISIS_COMMON_THREAT_BONUS = 40;
-export const RIFT_DESTROY_GOLD = 250;
-export const RIFT_DESTROY_SCIENCE = 150;
-export const RIFT_DESTROY_SCORE = 200;
-
-export interface WorldState {
-  turn: number;
-  seedCode: string;
-  difficulty?: DifficultyTier;
-  playerFaction: FactionId;
-  aiFactions: [FactionId, FactionId];
-  grid: HexTile[][];
-  cities: CityData[];
-  units: UnitInstance[];
-  tradeRoutes: TradeRoute[];
-  wonders: CompletedWonderRecord[];
-  crisis: EndgameCrisisState;
-  factions: Record<FactionId, FactionState>;
-  visibility: Partial<Record<FactionId, VisibilityState[][]>>;
-  diplomacy: Record<string, DiplomacyRelation>;
-  victoryResult: VictoryOutcome | null;
-  sandboxContinued: boolean;
-}
 
 export interface CityRecruitOption {
   blueprint: UnitBlueprint;
@@ -156,6 +223,9 @@ export interface CityRecruitOption {
   unlocked: boolean;
   requiredTechId?: string;
   requiredTechName?: string;
+  strategicReq?: { resource: StrategicResourceId; amount: number };
+  strategicAvailable?: number;
+  hasStrategicResource?: boolean;
 }
 
 export function pickAiFactions(playerFaction: FactionId): [FactionId, FactionId] {
@@ -170,9 +240,14 @@ export function pickAiFactions(playerFaction: FactionId): [FactionId, FactionId]
 export function getCityProductionBonus(
   city?: CityData | null,
   tradeRoutes?: TradeRoute[],
-  fState?: FactionState | null
+  fState?: FactionState | null,
+  grid?: HexTile[][]
 ): number {
-  let total = 0;
+  let total = city ? 1 : 0;
+  if (city && grid) {
+    const worked = resolveCityWorkedTilesFromGrid(grid, city);
+    total += worked.workedYields.production;
+  }
   if (city && tradeRoutes && tradeRoutes.length > 0) {
     for (const r of tradeRoutes) {
       if (r.originCityId === city.id && r.owner === city.owner) {
@@ -182,6 +257,9 @@ export function getCityProductionBonus(
   }
   if (fState?.doctrine) {
     total += computeDoctrineBonuses(fState.doctrine, fState.era).cityProductionBonus;
+  }
+  if ((fState?.goldenAgeTurns ?? 0) > 0) {
+    total = Math.round(total * 1.2);
   }
   return total;
 }
@@ -197,7 +275,8 @@ export function getCityBuildingOrCivilianCost(
   baseCost: number,
   city?: CityData | null,
   tradeRoutes?: TradeRoute[],
-  fState?: FactionState | null
+  fState?: FactionState | null,
+  grid?: HexTile[][]
 ): number {
   let cost = baseCost;
   if (fState?.doctrine) {
@@ -206,7 +285,7 @@ export function getCityBuildingOrCivilianCost(
       cost = Math.max(10, Math.round(cost * (1 - discPct / 100)));
     }
   }
-  const prod = getCityProductionBonus(city, tradeRoutes, fState);
+  const prod = getCityProductionBonus(city, tradeRoutes, fState, grid);
   return applyProductionDiscount(cost, prod);
 }
 
@@ -214,7 +293,8 @@ export function getCityUnitCost(
   baseCost: number,
   city?: CityData | null,
   tradeRoutes?: TradeRoute[],
-  fState?: FactionState | null
+  fState?: FactionState | null,
+  grid?: HexTile[][]
 ): number {
   let cost = baseCost;
   if (city?.building === 'spawning_hive') {
@@ -226,7 +306,7 @@ export function getCityUnitCost(
       cost = Math.max(10, Math.round(cost * (1 - milDiscPct / 100)));
     }
   }
-  const prod = getCityProductionBonus(city, tradeRoutes, fState);
+  const prod = getCityProductionBonus(city, tradeRoutes, fState, grid);
   return applyProductionDiscount(cost, prod);
 }
 
@@ -414,6 +494,11 @@ export function createInitialWorld(
       ascensionCityId: null,
       ascensionProgress: 0,
       ascensionCompleted: false,
+      goldenAgePoints: 0,
+      goldenAgeTurns: 0,
+      warmongerPenalty: 0,
+      denouncedBy: [],
+      coalitionWith: [],
     };
   }
 
@@ -551,15 +636,6 @@ export function createInitialWorld(
   return world;
 }
 
-export function isAdjacentToTerrain(
-  grid: HexTile[][],
-  col: number,
-  row: number,
-  terrain: HexTile['terrain']
-): boolean {
-  return getNeighbors(col, row).some((nb) => grid[nb.row][nb.col].terrain === terrain);
-}
-
 export function getFoodNeededForPop(pop: number): number {
   return 12 + Math.max(0, pop - 1) * 10;
 }
@@ -630,112 +706,6 @@ export function claimNextBorderHexForCity(
   return { col: chosen.col, row: chosen.row };
 }
 
-function getImprovementBonusMapForCities(
-  grid: HexTile[][],
-  cities: CityData[],
-  factionId: FactionId
-): Map<string, { gold: number; science: number; food: number }> {
-  const map = new Map<string, { gold: number; science: number; food: number }>();
-  const ownedCities = cities.filter((c) => c.owner === factionId);
-  if (ownedCities.length === 0) return map;
-
-  for (let r = 0; r < grid.length; r++) {
-    for (let c = 0; c < grid[r].length; c++) {
-      const tile = grid[r][c];
-      if (!tile.improvement) continue;
-
-      const ownedHere = tile.owner === factionId;
-      const adjacentToOwned =
-        !tile.owner &&
-        (getNeighbors(c, r).some((nb) => grid[nb.row][nb.col].owner === factionId) ||
-          ownedCities.some((city) => hexDistance({ col: c, row: r }, city) <= 2));
-
-      if (!ownedHere && !adjacentToOwned) continue;
-
-      let targetCity =
-        tile.ownerCityId ? ownedCities.find((oc) => oc.id === tile.ownerCityId) : undefined;
-      if (!targetCity) {
-        let bestDist = Infinity;
-        for (const oc of ownedCities) {
-          const d = hexDistance({ col: c, row: r }, oc);
-          if (d < bestDist) {
-            bestDist = d;
-            targetCity = oc;
-          }
-        }
-      }
-      if (!targetCity) continue;
-
-      const cur = map.get(targetCity.id) ?? { gold: 0, science: 0, food: 0 };
-      if (tile.improvement === 'farm') {
-        cur.food += 3;
-        cur.gold += 1;
-      } else if (tile.improvement === 'mine') {
-        cur.gold += 4;
-      } else if (tile.improvement === 'mana_shrine') {
-        cur.science += 3;
-        cur.gold += 1;
-      }
-      map.set(targetCity.id, cur);
-    }
-  }
-  return map;
-}
-
-export interface FactionWonderBonuses {
-  flatGold: number;
-  flatScience: number;
-  foodAllCities: number;
-  goldIncomeMult: number;
-  scienceIncomeMult: number;
-  tradeGoldMult: number;
-  unitAttackMult: number;
-  unitDefenseFlat: number;
-  unitDefenseMult: number;
-  sightBonus: number;
-  wonderCount: number;
-  wonderScore: number;
-}
-
-export function computeFactionWonderBonuses(
-  wonders: CompletedWonderRecord[] | undefined,
-  factionId: FactionId
-): FactionWonderBonuses {
-  const res: FactionWonderBonuses = {
-    flatGold: 0,
-    flatScience: 0,
-    foodAllCities: 0,
-    goldIncomeMult: 0,
-    scienceIncomeMult: 0,
-    tradeGoldMult: 0,
-    unitAttackMult: 0,
-    unitDefenseFlat: 0,
-    unitDefenseMult: 0,
-    sightBonus: 0,
-    wonderCount: 0,
-    wonderScore: 0,
-  };
-  if (!wonders || wonders.length === 0) return res;
-  for (const rec of wonders) {
-    if (rec.owner !== factionId) continue;
-    const def = WONDER_BY_ID[rec.wonderId];
-    if (!def) continue;
-    res.wonderCount += 1;
-    res.wonderScore += def.scoreBonus;
-    res.flatGold += def.flatGoldPerTurn;
-    res.flatScience += def.flatSciencePerTurn;
-    res.foodAllCities += def.foodAllCities;
-    res.goldIncomeMult += def.goldIncomeMult;
-    res.scienceIncomeMult += def.scienceIncomeMult;
-    res.tradeGoldMult += def.tradeGoldMult;
-    res.unitAttackMult += def.unitAttackMult;
-    res.unitDefenseFlat += def.unitDefenseFlat;
-    res.unitDefenseMult += def.unitDefenseMult;
-    res.sightBonus += def.sightBonus;
-  }
-  return res;
-}
-
 export function getCityOutput(
   city: CityData,
   factionId: FactionId,
@@ -743,14 +713,28 @@ export function getCityOutput(
   cities?: CityData[],
   tradeRoutes?: TradeRoute[],
   fState?: FactionState | null,
-  wonders?: CompletedWonderRecord[]
+  wonders?: CompletedWonderRecord[],
+  happinessSummary?: FactionHappinessSummary | null
 ): { gold: number; science: number; food: number; production: number } {
   const pop = city.population ?? 1;
-  let gold = (city.isCapital ? 26 : 18) + (city.goldLevel - 1) * 12 + pop * 2;
-  let science = (city.isCapital ? 14 : 8) + pop * 1;
-  let food = city.isCapital ? 4 : 3;
-  let production = 0;
+  let gold = (city.isCapital ? 16 : 10) + (city.goldLevel - 1) * 12;
+  let science = city.isCapital ? 10 : 6;
+  let food = city.isCapital ? 2 : 1;
+  let production = 1;
   let goldPctBonus = 0;
+
+  if (grid) {
+    const worked = resolveCityWorkedTilesFromGrid(grid, city);
+    gold += worked.workedYields.gold;
+    science += worked.workedYields.science;
+    food += worked.workedYields.food;
+    production += worked.workedYields.production;
+  } else {
+    gold += pop * 2;
+    science += pop;
+    food += 2;
+    production += 2;
+  }
 
   if (city.building) {
     const bDef = CITY_BUILDINGS[city.building];
@@ -765,16 +749,6 @@ export function getCityOutput(
       ) {
         gold += 8;
       }
-    }
-  }
-
-  if (grid && cities) {
-    const impMap = getImprovementBonusMapForCities(grid, cities, factionId);
-    const imp = impMap.get(city.id);
-    if (imp) {
-      gold += imp.gold;
-      science += imp.science;
-      food += imp.food;
     }
   }
 
@@ -803,6 +777,24 @@ export function getCityOutput(
     }
   }
 
+  const hap =
+    happinessSummary ??
+    (grid && cities
+      ? getFactionHappinessSummaryFromParts(grid, cities, factionId, fState, wonders)
+      : null);
+
+  const isGoldenAge = hap ? hap.isGoldenAge : (fState?.goldenAgeTurns ?? 0) > 0;
+  const isUnhappy = hap ? hap.isUnhappy : false;
+
+  if (isGoldenAge) {
+    finalGold = Math.round(finalGold * 1.2);
+    production = Math.round(production * 1.2);
+  }
+  if (isUnhappy) {
+    food = Math.max(1, Math.floor(food * 0.67));
+    production = Math.floor(production * 0.67);
+  }
+
   return {
     gold: finalGold,
     science,
@@ -822,6 +814,7 @@ export function getFactionIncome(
   let gold = bonuses.goldPerTurnBonus + wBonuses.flatGold;
   let science = bonuses.sciencePerTurnBonus + wBonuses.flatScience;
 
+  const hap = getFactionHappinessSummary(world, factionId);
   for (const c of world.cities) {
     if (c.owner === factionId) {
       const out = getCityOutput(
@@ -831,7 +824,8 @@ export function getFactionIncome(
         world.cities,
         world.tradeRoutes,
         fState,
-        world.wonders
+        world.wonders,
+        hap
       );
       gold += out.gold;
       science += out.science;
@@ -879,17 +873,15 @@ export function getAvailableTechIds(state: FactionState): string[] {
 
 function syncFactionUnitsWithTechAndEra(
   world: WorldState,
-  factionId: FactionId,
-  newEra?: Era
+  factionId: FactionId
 ) {
   const fState = world.factions[factionId];
   const docBonuses = computeDoctrineBonuses(fState.doctrine, fState.era);
   for (const u of world.units) {
     if (u.isRogue || u.factionId !== factionId || u.hp <= 0) continue;
-    const prevEra = u.era ?? fState.era;
-    const targetEra = newEra && newEra > prevEra ? newEra : prevEra;
-    const eraChanged = targetEra !== prevEra;
-    u.era = targetEra;
+    // Preserve unit's current equipment era so units upgrade intentionally with Gold
+    const unitEra = u.era ?? fState.era;
+    u.era = unitEra;
 
     if (isCivilianUnit(u)) {
       continue;
@@ -898,20 +890,20 @@ function syncFactionUnitsWithTechAndEra(
     const promos = u.promotions ?? [];
     const hasBattleHardened = promos.includes('battle_hardened');
     const hasIronGuard = promos.includes('iron_guard');
+    const hasCover = promos.includes('cover');
     const hasPathfinder = promos.includes('pathfinder');
+    const promoMaxHpBonus = (hasIronGuard ? 15 : 0) + (hasCover ? 15 : 0);
 
     if (u.isMinion) {
+      const minionEra = Math.max(unitEra, fState.era) as Era;
+      u.era = minionEra;
       const bonuses = computeTechBonuses(factionId, fState.researchedTechIds);
       const meleeMult = (1 + bonuses.meleeAtkPct / 100) * (1 + docBonuses.unitAtkPct / 100);
-      const oldMax = u.maxHp;
-      const newMax = 55 + (targetEra - 1) * 14 + (hasIronGuard ? 15 : 0);
-      u.maxHp = newMax;
-      if (eraChanged) {
-        u.hp = Math.min(u.maxHp, Math.round((u.hp / Math.max(1, oldMax)) * u.maxHp) + 12);
-      }
-      u.attack = Math.round((20 + (targetEra - 1) * 6) * meleeMult * (hasBattleHardened ? 1.2 : 1));
+      u.maxHp = 55 + (minionEra - 1) * 14 + promoMaxHpBonus;
+      u.hp = Math.min(u.maxHp, u.hp);
+      u.attack = Math.round((20 + (minionEra - 1) * 6) * meleeMult * (hasBattleHardened ? 1.2 : 1));
       u.defense = Math.round(
-        (6 + (targetEra - 1) * 3 + bonuses.meleeDefBonus + docBonuses.unitDefBonus) *
+        (6 + (minionEra - 1) * 3 + bonuses.meleeDefBonus + docBonuses.unitDefBonus) *
           (hasIronGuard ? 1.25 : 1)
       );
       const prevMinionMove = u.move;
@@ -926,19 +918,16 @@ function syncFactionUnitsWithTechAndEra(
 
     const bp = getEffectiveBlueprint(
       factionId,
-      targetEra,
+      unitEra,
       u.slot,
       fState.researchedTechIds,
       fState.doctrine,
       fState.era
     );
-    const prevMax = u.maxHp;
     const prevMove = u.move;
-    const newMaxHp = bp.maxHp + (hasIronGuard ? 15 : 0);
+    const newMaxHp = bp.maxHp + promoMaxHpBonus;
     u.maxHp = newMaxHp;
-    if (eraChanged) {
-      u.hp = Math.min(newMaxHp, Math.round((u.hp / Math.max(1, prevMax)) * newMaxHp) + 25);
-    }
+    u.hp = Math.min(newMaxHp, u.hp);
     u.attack = Math.round(bp.attack * (u.atkTrainingMult ?? 1) * (hasBattleHardened ? 1.2 : 1));
     u.defense = Math.round(bp.defense * (hasIronGuard ? 1.25 : 1));
     u.range = bp.range;
@@ -1020,7 +1009,7 @@ export function completeTechResearch(
     }
   }
 
-  syncFactionUnitsWithTechAndEra(world, factionId, eraAdvancedTo ?? undefined);
+  syncFactionUnitsWithTechAndEra(world, factionId);
 
   return { eraAdvancedTo, techName: node.name };
 }
@@ -1126,7 +1115,7 @@ export function constructCityBuilding(
 
   const bDef = CITY_BUILDINGS[buildingId];
   if (!bDef) return false;
-  const cost = getCityBuildingOrCivilianCost(bDef.cost, city, world.tradeRoutes, fState);
+  const cost = getCityBuildingOrCivilianCost(bDef.cost, city, world.tradeRoutes, fState, world.grid);
   if (fState.gold < cost) return false;
 
   fState.gold -= cost;
@@ -1510,7 +1499,7 @@ export function getBridgeableWaterHexes(world: WorldState, unit: UnitInstance): 
 
   if (unit.slot === 'builder') {
     if ((unit.chargesLeft ?? 0) <= 0 || unit.hasAttacked) return out;
-  } else if (unit.movesLeft <= 0) {
+  } else if (unit.movesLeft <= 0 || unit.hasAttacked) {
     return out;
   }
 
@@ -1587,6 +1576,12 @@ export function canSettlerFoundCity(
   if (unit.slot !== 'settler' || unit.hp <= 0) {
     return { ok: false, reason: 'Not a Settler' };
   }
+  if (unit.rooted) {
+    return { ok: false, reason: 'Unit is rooted' };
+  }
+  if (unit.hasAttacked) {
+    return { ok: false, reason: 'Ready next turn' };
+  }
   const tile = world.grid[unit.row]?.[unit.col];
   if (!tile || (tile.terrain !== 'plains' && tile.terrain !== 'forest' && tile.terrain !== 'marsh')) {
     return { ok: false, reason: 'Must stand on Plains, Forest, or Swamp' };
@@ -1652,6 +1647,10 @@ export function foundCityWithSettler(
     building: null,
     isCapital: isFirstCapital,
     originalOwner: isFirstCapital ? settler.factionId : undefined,
+    cityFocus: 'balanced',
+    lockedCitizenKeys: [],
+    workedTileKeys: [],
+    purchasedTileKeys: [],
   };
 
   const tile = world.grid[settler.row][settler.col];
@@ -1676,6 +1675,7 @@ export function foundCityWithSettler(
   settler.hasAttacked = true;
   world.factions[settler.factionId].citiesFounded += 1;
   world.cities.push(newCity);
+  resolveCityWorkedTiles(world, newCity);
   return newCity;
 }
 
@@ -1708,6 +1708,7 @@ export function getBuilderTileImprovementStatus(
   if (
     unit.slot !== 'builder' ||
     unit.hp <= 0 ||
+    unit.rooted ||
     (unit.chargesLeft ?? 0) <= 0 ||
     unit.hasAttacked
   ) {
@@ -1719,17 +1720,22 @@ export function getBuilderTileImprovementStatus(
   }
 
   let action: BuilderTileAction | null = null;
-  if (tile.terrain === 'plains' || tile.terrain === 'marsh') {
+  if (
+    tile.terrain === 'mountain' ||
+    tile.resource === 'iron' ||
+    tile.resource === 'mithril' ||
+    tile.resource === 'gemstones'
+  ) {
+    action = {
+      type: 'mine',
+      label: 'Build Mine',
+      yieldSummary: '+3 Prod/t, +3 Gold/t',
+    };
+  } else if (tile.terrain === 'plains' || tile.terrain === 'marsh') {
     action = {
       type: 'farm',
       label: 'Build Farm',
       yieldSummary: '+3 Food/t, +1 Gold/t',
-    };
-  } else if (tile.terrain === 'mountain') {
-    action = {
-      type: 'mine',
-      label: 'Build Mine',
-      yieldSummary: '+4 Gold/t',
     };
   } else if (tile.terrain === 'forest') {
     action = {
@@ -1796,6 +1802,9 @@ export function canBuilderBuildRoad(
   if (!tile || tile.terrain === 'water' || tile.terrain === 'mountain' || tile.terrain === 'city') {
     return { ok: false, reason: 'Requires Plains, Forest, or Swamp hex' };
   }
+  if (tile.owner && tile.owner !== unit.factionId) {
+    return { ok: false, reason: 'Cannot build road in foreign territory' };
+  }
   if (tile.hasRoad) {
     return { ok: false, reason: 'Road already built here' };
   }
@@ -1817,7 +1826,16 @@ export function buildRoadWithBuilder(world: WorldState, builder: UnitInstance): 
 export function getSpawnBroodlingHexes(world: WorldState, unit: UnitInstance): Set<string> {
   const out = new Set<string>();
   const fState = world.factions[unit.factionId];
-  if (!fState || unit.hp <= 0 || (unit.abilityCooldown ?? 0) > 0) return out;
+  if (
+    !fState ||
+    unit.hp <= 0 ||
+    unit.rooted ||
+    unit.hasAttacked ||
+    unit.movesLeft <= 0 ||
+    (unit.abilityCooldown ?? 0) > 0
+  ) {
+    return out;
+  }
 
   const bp = getEffectiveBlueprint(
     unit.factionId,
@@ -1876,6 +1894,8 @@ export function spawnBroodlingOnHex(
     fState.researchedTechIds
   );
   queen.abilityCooldown = bp.abilityCooldown ?? 3;
+  queen.movesLeft = 0;
+  queen.hasAttacked = true;
   world.units.push(broodling);
   return broodling;
 }
@@ -1902,10 +1922,27 @@ export function getCityRecruitOptions(
   state: FactionState,
   city?: CityData | null,
   grid?: HexTile[][],
-  tradeRoutes?: TradeRoute[]
+  tradeRoutes?: TradeRoute[],
+  resourceSummary?: FactionResourceSummary | null
 ): CityRecruitOption[] {
   const bonuses = computeTechBonuses(state.id, state.researchedTechIds);
   const options: CityRecruitOption[] = [];
+
+  const attachStrategic = (slot: UnitSlot) => {
+    const req = getUnitStrategicRequirement(slot);
+    if (!req) {
+      return { hasStrategicResource: true };
+    }
+    if (!resourceSummary) {
+      return { strategicReq: req, hasStrategicResource: true };
+    }
+    const avail = resourceSummary.strategic[req.resource]?.available ?? 0;
+    return {
+      strategicReq: req,
+      strategicAvailable: avail,
+      hasStrategicResource: avail >= req.amount,
+    };
+  };
 
   const standardSlots: ('melee' | 'ranged' | 'cavalry' | 'siege')[] = [
     'melee',
@@ -1930,11 +1967,12 @@ export function getCityRecruitOptions(
       const reqId = SLOT_ERA1_TECH_ID[slot as 'cavalry' | 'siege'];
       const reqNode = getResolvedTechNode(reqId, state.id);
       options.push({
-        blueprint: { ...bp, cost: getCityUnitCost(bp.cost, city, tradeRoutes, state) },
+        blueprint: { ...bp, cost: getCityUnitCost(bp.cost, city, tradeRoutes, state, grid) },
         sourceEra: 1,
         unlocked: false,
         requiredTechId: reqId,
         requiredTechName: reqNode?.name ?? 'Research Tech',
+        ...attachStrategic(slot),
       });
       continue;
     }
@@ -1957,9 +1995,10 @@ export function getCityRecruitOptions(
       state.era
     );
     options.push({
-      blueprint: { ...bp, cost: getCityUnitCost(bp.cost, city, tradeRoutes, state) },
+      blueprint: { ...bp, cost: getCityUnitCost(bp.cost, city, tradeRoutes, state, grid) },
       sourceEra: bestEra,
       unlocked: true,
+      ...attachStrategic(slot),
     });
   }
 
@@ -1974,11 +2013,12 @@ export function getCityRecruitOptions(
     );
     const reqNode = getResolvedTechNode('t_e3_heritage', state.id);
     options.push({
-      blueprint: { ...uBp, cost: getCityUnitCost(uBp.cost, city, tradeRoutes, state) },
+      blueprint: { ...uBp, cost: getCityUnitCost(uBp.cost, city, tradeRoutes, state, grid) },
       sourceEra: state.era,
       unlocked: bonuses.uniqueUnitUnlocked,
       requiredTechId: bonuses.uniqueUnitUnlocked ? undefined : 't_e3_heritage',
       requiredTechName: bonuses.uniqueUnitUnlocked ? undefined : reqNode?.name ?? 'Paragon Awakening',
+      ...attachStrategic('unique'),
     });
   }
 
@@ -1989,11 +2029,13 @@ export function getCityRecruitOptions(
         CIVILIAN_BLUEPRINTS.builder.cost,
         city,
         tradeRoutes,
-        state
+        state,
+        grid
       ),
     },
     sourceEra: 1,
     unlocked: true,
+    hasStrategicResource: true,
   });
   options.push({
     blueprint: {
@@ -2002,11 +2044,13 @@ export function getCityRecruitOptions(
         CIVILIAN_BLUEPRINTS.settler.cost,
         city,
         tradeRoutes,
-        state
+        state,
+        grid
       ),
     },
     sourceEra: 1,
     unlocked: true,
+    hasStrategicResource: true,
   });
   options.push({
     blueprint: {
@@ -2015,11 +2059,13 @@ export function getCityRecruitOptions(
         CIVILIAN_BLUEPRINTS.caravan.cost,
         city,
         tradeRoutes,
-        state
+        state,
+        grid
       ),
     },
     sourceEra: 1,
     unlocked: true,
+    hasStrategicResource: true,
   });
   const coastalOk = !grid || !city || isCityCoastal(grid, city);
   options.push({
@@ -2029,95 +2075,17 @@ export function getCityRecruitOptions(
         CIVILIAN_BLUEPRINTS.trade_ship.cost,
         city,
         tradeRoutes,
-        state
+        state,
+        grid
       ),
     },
     sourceEra: 1,
     unlocked: coastalOk,
     requiredTechName: coastalOk ? undefined : 'Coastal City',
+    hasStrategicResource: true,
   });
 
   return options;
-}
-
-export function getUnitBlueprintForUnit(
-  unit: UnitInstance,
-  era: Era,
-  researchedTechIds?: string[],
-  doctrine?: DoctrineId | null,
-  factionEra: Era = era
-): UnitBlueprint {
-  if (unit.isVoid) {
-    const isDreadlord = unit.voidTier === 'dreadlord';
-    return {
-      slot: isDreadlord ? 'ranged' : 'melee',
-      name: isDreadlord ? 'Abyssal Dreadlord' : 'Void Fiend',
-      roleLabel: isDreadlord ? 'Abyssal Sovereign' : 'Rift Ravager',
-      isRanged: isDreadlord,
-      maxHp: unit.maxHp,
-      attack: unit.attack,
-      defense: unit.defense,
-      range: unit.range,
-      move: unit.move,
-      cost: 0,
-      attackVisual: isDreadlord ? 'fire' : 'necrotic',
-      silhouette: isDreadlord ? 'void_dreadlord' : 'void_fiend',
-    };
-  }
-  if (unit.isRogue) {
-    return {
-      slot: 'melee',
-      name: 'Rogue Bandit',
-      roleLabel: 'Outlaw Raider',
-      isRanged: false,
-      maxHp: unit.maxHp,
-      attack: unit.attack,
-      defense: unit.defense,
-      range: unit.range,
-      move: unit.move,
-      cost: 0,
-      attackVisual: 'sword',
-      silhouette: 'rogue_bandit',
-    };
-  }
-  const effectiveEra = unit.era ?? era;
-  const bp = getEffectiveBlueprint(
-    unit.factionId,
-    effectiveEra,
-    unit.slot,
-    researchedTechIds,
-    doctrine,
-    factionEra
-  );
-  if (unit.isMinion) {
-    if (unit.factionId === 'devourer') {
-      return {
-        ...bp,
-        name: 'Swarm Broodling',
-        roleLabel: 'Brood Swarm',
-        isRanged: false,
-        maxHp: unit.maxHp,
-        attack: unit.attack,
-        defense: unit.defense,
-        range: 1,
-        move: unit.move,
-        attackVisual: 'acid',
-      };
-    }
-    return {
-      ...bp,
-      name: 'Risen Undead Minion',
-      roleLabel: 'Raised Thrall',
-      isRanged: false,
-      maxHp: unit.maxHp,
-      attack: unit.attack,
-      defense: unit.defense,
-      range: 1,
-      move: unit.move,
-      attackVisual: 'necrotic',
-    };
-  }
-  return bp;
 }
 
 export interface PromotionDef {
@@ -2127,7 +2095,33 @@ export interface PromotionDef {
   summary: string;
 }
 
+export const MAX_UNIT_PROMOTIONS = 4;
+
 export const PROMOTION_DEFS: Record<PromotionId, PromotionDef> = {
+  shock: {
+    id: 'shock',
+    name: 'Shock',
+    shortLabel: '+20% Melee Atk',
+    summary: '+20% Attack in Melee combat (range 1) & +30 HP heal',
+  },
+  accuracy: {
+    id: 'accuracy',
+    name: 'Accuracy',
+    shortLabel: '+20% Ranged · +15% Injured',
+    summary: '+20% Ranged/Siege Attack, +15% vs damaged targets & +30 HP heal',
+  },
+  cover: {
+    id: 'cover',
+    name: 'Cover',
+    shortLabel: '+30% Ranged Def · +15 HP',
+    summary: '+30% Defense vs Ranged/Siege fire, +15 Max HP & +30 HP heal',
+  },
+  medic: {
+    id: 'medic',
+    name: 'Medic',
+    shortLabel: '+10 Aura Heal/t',
+    summary: 'Heals self & adjacent friendly units +10 HP every turn & +30 HP heal',
+  },
   battle_hardened: {
     id: 'battle_hardened',
     name: 'Battle-Hardened',
@@ -2148,7 +2142,23 @@ export const PROMOTION_DEFS: Record<PromotionId, PromotionDef> = {
   },
 };
 
-const ALL_PROMOTION_IDS: PromotionId[] = ['battle_hardened', 'iron_guard', 'pathfinder'];
+const MELEE_PROMOTION_POOL: PromotionId[] = [
+  'shock',
+  'cover',
+  'medic',
+  'iron_guard',
+  'battle_hardened',
+  'pathfinder',
+];
+
+const RANGED_PROMOTION_POOL: PromotionId[] = [
+  'accuracy',
+  'cover',
+  'medic',
+  'pathfinder',
+  'battle_hardened',
+  'iron_guard',
+];
 
 export function applyUnitPromotion(
   world: WorldState,
@@ -2169,13 +2179,15 @@ export function applyUnitPromotion(
     unit.defense = Math.round(unit.defense * 1.25);
     unit.maxHp += 15;
     unit.hp += 15;
+  } else if (promoId === 'cover') {
+    unit.maxHp += 15;
+    unit.hp += 15;
   } else if (promoId === 'pathfinder') {
     unit.move += 1;
     unit.movesLeft += 1;
   }
 
   unit.hp = Math.min(unit.maxHp, unit.hp + 30);
-  // Also keep sync accurate if faction exists
   if (world.factions[unit.factionId]) {
     unit.veterancy = Math.min(3, Math.max(unit.veterancy, unit.promotions.length));
   }
@@ -2185,7 +2197,7 @@ export function applyUnitPromotion(
 function awardUnitXp(world: WorldState, unit: UnitInstance, amount: number): PromotionId | null {
   if (unit.hp <= 0 || unit.isCivilian || unit.isRogue) return null;
   const owned = unit.promotions ?? [];
-  if (owned.length >= ALL_PROMOTION_IDS.length) {
+  if (owned.length >= MAX_UNIT_PROMOTIONS) {
     unit.xp = Math.min(100, (unit.xp ?? 0) + amount);
     return null;
   }
@@ -2193,13 +2205,16 @@ function awardUnitXp(world: WorldState, unit: UnitInstance, amount: number): Pro
   unit.xp = (unit.xp ?? 0) + amount;
   if (unit.xp < 100) return null;
 
-  const available = ALL_PROMOTION_IDS.filter((p) => !owned.includes(p));
+  const isRangedRole = unit.slot === 'ranged' || unit.slot === 'siege' || unit.range > 1;
+  const pool = isRangedRole ? RANGED_PROMOTION_POOL : MELEE_PROMOTION_POOL;
+  const available = pool.filter((p) => !owned.includes(p));
   if (available.length === 0) return null;
 
-  // Shuffle available promotions to offer 2 distinct choices
-  const shuffled = [...available].sort(() => Math.random() - 0.5);
+  // Prefer signature Civ V tactical promotions early while keeping variety
+  const topCandidates = available.slice(0, Math.min(4, available.length));
+  const shuffled = [...topCandidates].sort(() => Math.random() - 0.5);
   const c1 = shuffled[0];
-  const c2 = shuffled[1] ?? shuffled[0];
+  const c2 = shuffled[1] ?? available.find((p) => p !== c1) ?? c1;
 
   if (unit.factionId !== world.playerFaction) {
     applyUnitPromotion(world, unit, c1);
@@ -2210,6 +2225,166 @@ function awardUnitXp(world: WorldState, unit: UnitInstance, amount: number): Pro
     unit.pendingPromotionChoices = [c1, c2];
   }
   return null;
+}
+
+export interface UnitUpgradeInfo {
+  canUpgrade: boolean;
+  reason?: string;
+  currentEra: Era;
+  nextEra: Era;
+  currentTier: UnitProgressionTierDef;
+  nextTier: UnitProgressionTierDef;
+  currentBp: UnitBlueprint;
+  nextBp: UnitBlueprint;
+  goldCost: number;
+  inFriendlyTerritory: boolean;
+}
+
+export function getUnitUpgradeInfo(
+  world: WorldState,
+  unit: UnitInstance
+): UnitUpgradeInfo | null {
+  if (
+    unit.hp <= 0 ||
+    unit.isRogue ||
+    unit.isVoid ||
+    unit.isCivilian ||
+    unit.isMinion ||
+    unit.slot === 'unique'
+  ) {
+    return null;
+  }
+  if (
+    unit.slot !== 'melee' &&
+    unit.slot !== 'ranged' &&
+    unit.slot !== 'cavalry' &&
+    unit.slot !== 'siege'
+  ) {
+    return null;
+  }
+  const fState = world.factions[unit.factionId];
+  if (!fState || fState.isEliminated) return null;
+
+  const currEra = (unit.era ?? 1) as Era;
+  const bonuses = computeTechBonuses(unit.factionId, fState.researchedTechIds);
+  const row = SLOT_TECH_ROW[unit.slot];
+  const maxUnlockedEra = Math.min(fState.era, bonuses.unlockedRowEras[row]);
+
+  let bestEra: Era | null = null;
+  for (let e = maxUnlockedEra; e > currEra; e--) {
+    const roster = FACTIONS[unit.factionId].units[e as Era];
+    if (roster?.some((bp) => bp.slot === unit.slot)) {
+      bestEra = e as Era;
+      break;
+    }
+  }
+  if (!bestEra) return null;
+
+  const currentBp = getEffectiveBlueprint(
+    unit.factionId,
+    currEra,
+    unit.slot,
+    fState.researchedTechIds,
+    fState.doctrine,
+    fState.era
+  );
+  const nextBp = getEffectiveBlueprint(
+    unit.factionId,
+    bestEra,
+    unit.slot,
+    fState.researchedTechIds,
+    fState.doctrine,
+    fState.era
+  );
+  if (nextBp.name === currentBp.name && nextBp.attack <= currentBp.attack) {
+    return null;
+  }
+
+  const goldCost = Math.max(35, Math.round((nextBp.cost - currentBp.cost) * 1.15 + 25));
+  const tile = world.grid[unit.row]?.[unit.col];
+  const inFriendlyCity = world.cities.some(
+    (c) => c.owner === unit.factionId && c.col === unit.col && c.row === unit.row
+  );
+  const inFriendlyTerritory = Boolean(tile?.owner === unit.factionId || inFriendlyCity);
+
+  let canUpgrade = true;
+  let reason: string | undefined;
+  if (!inFriendlyTerritory) {
+    canUpgrade = false;
+    reason = 'Move inside friendly territory to upgrade';
+  } else if (unit.movesLeft <= 0 || unit.hasAttacked || unit.rooted) {
+    canUpgrade = false;
+    reason = 'Needs remaining actions this turn';
+  } else if (fState.gold < goldCost) {
+    canUpgrade = false;
+    reason = `Requires ${goldCost} Gold`;
+  }
+
+  return {
+    canUpgrade,
+    reason,
+    currentEra: currEra,
+    nextEra: bestEra,
+    currentTier: getUnitProgressionTier(currEra),
+    nextTier: getUnitProgressionTier(bestEra),
+    currentBp,
+    nextBp,
+    goldCost,
+    inFriendlyTerritory,
+  };
+}
+
+export function upgradeUnitToNextEra(
+  world: WorldState,
+  unit: UnitInstance
+): {
+  ok: boolean;
+  reason?: string;
+  oldName?: string;
+  newName?: string;
+  goldCost?: number;
+  nextTier?: UnitProgressionTierDef;
+} {
+  const info = getUnitUpgradeInfo(world, unit);
+  if (!info) {
+    return { ok: false, reason: 'No Era upgrade available yet' };
+  }
+  if (!info.canUpgrade) {
+    return { ok: false, reason: info.reason };
+  }
+  const fState = world.factions[unit.factionId];
+  if (!fState) return { ok: false, reason: 'Invalid faction' };
+
+  fState.gold -= info.goldCost;
+  const oldMaxHp = Math.max(1, unit.maxHp);
+  unit.era = info.nextEra;
+
+  const promos = unit.promotions ?? [];
+  const hasBattleHardened = promos.includes('battle_hardened');
+  const hasIronGuard = promos.includes('iron_guard');
+  const hasCover = promos.includes('cover');
+  const hasPathfinder = promos.includes('pathfinder');
+
+  const newMaxHp = info.nextBp.maxHp + (hasIronGuard ? 15 : 0) + (hasCover ? 15 : 0);
+  unit.maxHp = newMaxHp;
+  unit.hp = Math.min(newMaxHp, Math.max(1, Math.round((unit.hp / oldMaxHp) * newMaxHp) + 15));
+  unit.attack = Math.round(
+    info.nextBp.attack * (unit.atkTrainingMult ?? 1) * (hasBattleHardened ? 1.2 : 1)
+  );
+  unit.defense = Math.round(info.nextBp.defense * (hasIronGuard ? 1.25 : 1));
+  unit.range = info.nextBp.range;
+  unit.move = info.nextBp.move + (hasPathfinder ? 1 : 0);
+  unit.movesLeft = 0;
+  unit.hasAttacked = true;
+  unit.isFortified = false;
+
+  return {
+    ok: true,
+    oldName: info.currentBp.name,
+    newName: info.nextBp.name,
+    goldCost: info.goldCost,
+    nextTier: info.nextTier,
+  };
 }
 
 export function clearRogueCampIfPresent(
@@ -2351,64 +2526,6 @@ function findOpenAdjacentHexForArtisan(
   return null;
 }
 
-export interface CombatModifierTag {
-  label: string;
-  valueText: string;
-  kind: 'positive' | 'negative' | 'neutral';
-}
-
-export interface CombatPreview {
-  targetType: 'unit' | 'city' | 'rift';
-  targetName: string;
-  targetFactionName: string;
-  targetHp: number;
-  targetMaxHp: number;
-  expectedDamage: number;
-  expectedCounterDamage: number;
-  attackerWillDie: boolean;
-  targetWillDieOrCapture: boolean;
-  flankingAlliesCount: number;
-  flankingBonusPct: number;
-  terrainDefensePct: number;
-  terrainName: string;
-  modifiers: CombatModifierTag[];
-}
-
-export interface CombatOutcome {
-  damageToTarget: number;
-  counterDamage: number;
-  targetKilled: boolean;
-  attackerKilled: boolean;
-  cityCaptured: boolean;
-  raisedMinion: UnitInstance | null;
-  spawnedSwarm: UnitInstance | null;
-  rootedTarget: boolean;
-  killHealed?: number;
-  aoeHits: { col: number; row: number; dmg: number; killed: boolean }[];
-  soulHarvested: { col: number; row: number } | null;
-  clearedCampGold: number;
-  plunderedTraderGold?: number;
-  discoveredRuin: RuinDiscoveryResult | null;
-  riftDestroyed?: {
-    col: number;
-    row: number;
-    goldAwarded: number;
-    scienceAwarded: number;
-    scoreAwarded: number;
-    crisisResolved: boolean;
-  } | null;
-}
-
-export interface PlunderOutcome {
-  plundered: boolean;
-  goldAwarded: number;
-  traderName: string;
-  routeDestroyed: boolean;
-  col: number;
-  row: number;
-  victimFaction: FactionId;
-}
-
 export interface TradeDestinationOption {
   city: CityData;
   isDomestic: boolean;
@@ -2423,23 +2540,6 @@ export interface TradeDestinationOption {
   sciencePerTurn: number;
   foodPerTurn: number;
   productionPerTurn: number;
-}
-
-export function buildCaravanRoadOnHex(
-  world: WorldState,
-  unit: UnitInstance,
-  col = unit.col,
-  row = unit.row
-): boolean {
-  if (unit.slot !== 'caravan' || unit.isRogue || unit.hp <= 0) return false;
-  const tile = world.grid[row]?.[col];
-  if (!tile || tile.terrain === 'water' || tile.terrain === 'mountain') return false;
-  if (!tile.hasRoad) {
-    tile.hasRoad = true;
-    tile.roadFactionId = unit.factionId;
-    return true;
-  }
-  return false;
 }
 
 export function getTradeRouteForUnit(
@@ -2724,6 +2824,7 @@ export function establishTradeRoute(
   originCity: CityData,
   destCityId: string
 ): TradeRoute | null {
+  if (trader.hp <= 0 || trader.rooted || trader.hasAttacked) return null;
   if (!Array.isArray(world.tradeRoutes)) world.tradeRoutes = [];
   const candidates = getValidTradeDestinations(world, originCity, trader, true);
   const chosen = candidates.find((c) => c.city.id === destCityId);
@@ -2770,69 +2871,6 @@ export function establishTradeRoute(
   trader.movesLeft = 0;
   trader.hasAttacked = true;
   return route;
-}
-
-export function plunderTraderOnHex(
-  world: WorldState,
-  attacker: UnitInstance,
-  targetCol: number,
-  targetRow: number
-): PlunderOutcome | null {
-  if (attacker.hp <= 0 || isCivilianUnit(attacker) || attacker.attack <= 0) return null;
-  const trader = world.units.find(
-    (u) =>
-      u.hp > 0 &&
-      u.col === targetCol &&
-      u.row === targetRow &&
-      isTraderUnit(u) &&
-      areUnitsHostile(world.diplomacy, attacker, u)
-  );
-  if (!trader) return null;
-
-  // Blocked if an enemy combat escort also shares that tile (impossible normally, but safe guard)
-  const route = getTradeRouteForUnit(world, trader.id);
-  const routeValue = route
-    ? route.goldPerTurn + route.sciencePerTurn + route.foodPerTurn + route.productionPerTurn
-    : 0;
-  const goldAwarded = 50 + Math.round(routeValue * 2);
-  const traderName = CIVILIAN_BLUEPRINTS[trader.slot as 'caravan' | 'trade_ship']?.name ?? 'Trader';
-
-  let routeDestroyed = false;
-  if (route) {
-    routeDestroyed = cancelTradeRoute(world, route.id);
-  }
-
-  trader.hp = 0;
-  trader.activeTradeRouteId = null;
-
-  attacker.col = targetCol;
-  attacker.row = targetRow;
-  attacker.movesLeft = 0;
-  attacker.hasAttacked = true;
-  attacker.isFortified = false;
-
-  if (!attacker.isRogue) {
-    const fState = world.factions[attacker.factionId];
-    if (fState) {
-      fState.gold += goldAwarded;
-      fState.kills += 1;
-    }
-    attacker.kills += 1;
-    attacker.veterancy = Math.min(3, attacker.kills);
-    awardUnitXp(world, attacker, 35);
-    clearRogueCampIfPresent(world, attacker);
-    checkAndTriggerAncientRuin(world, attacker);
-  }
-
-  return {
-    plundered: true,
-    goldAwarded,
-    traderName,
-    routeDestroyed,
-    col: targetCol,
-    row: targetRow,
-    victimFaction: trader.factionId,
-  };
 }
 
 function grantSoulOssuaryHarvest(world: WorldState, deadCol: number, deadRow: number): { col: number; row: number } | null {
@@ -2882,853 +2920,19 @@ function findOpenAdjacentHex(
   return null;
 }
 
-function applyElderDragonSplash(
-  world: WorldState,
-  attacker: UnitInstance,
-  attackerBp: UnitBlueprint,
-  targetCol: number,
-  targetRow: number,
-  baseDamage: number,
-  primaryDefenderId: string | null
-): {
-  aoeHits: { col: number; row: number; dmg: number; killed: boolean }[];
-  soulHarvested: { col: number; row: number } | null;
-} {
-  const aoeHits: { col: number; row: number; dmg: number; killed: boolean }[] = [];
-  let soulHarvested: { col: number; row: number } | null = null;
-  if (!attackerBp.aoeSplash) return { aoeHits, soulHarvested };
-
-  const splashBase = Math.max(5, Math.round(baseDamage * attackerBp.aoeSplash));
-  for (const other of world.units) {
-    if (
-      other.id === primaryDefenderId ||
-      other.hp <= 0 ||
-      !areUnitsHostile(world.diplomacy, attacker, other)
-    ) {
-      continue;
-    }
-    if (hexDistance({ col: targetCol, row: targetRow }, { col: other.col, row: other.row }) === 1) {
-      const otherFState = other.isRogue ? null : world.factions[other.factionId];
-      const otherBp = getUnitBlueprintForUnit(
-        other,
-        other.era ?? otherFState?.era ?? 1,
-        otherFState?.researchedTechIds
-      );
-      const splashDmg =
-        attackerBp.isRanged && otherBp.rangedResist
-          ? Math.max(4, Math.round(splashBase * (1 - otherBp.rangedResist)))
-          : splashBase;
-
-      other.hp = Math.max(0, other.hp - splashDmg);
-      const killed = other.hp <= 0;
-      if (killed) {
-        attacker.kills += 1;
-        attacker.veterancy = Math.min(3, attacker.kills);
-        if (!attacker.isRogue) {
-          world.factions[attacker.factionId].kills += 1;
-        }
-        const sh = grantSoulOssuaryHarvest(world, other.col, other.row);
-        if (sh) soulHarvested = sh;
-      }
-      aoeHits.push({ col: other.col, row: other.row, dmg: splashDmg, killed });
-    }
-  }
-  return { aoeHits, soulHarvested };
-}
-
-export function calculateCombatPreview(
-  world: WorldState,
-  attacker: UnitInstance,
-  targetCol: number,
-  targetRow: number
-): CombatPreview | null {
-  const defender = world.units.find(
-    (u) => u.hp > 0 && u.col === targetCol && u.row === targetRow
-  );
-  const targetCity = world.cities.find((c) => c.col === targetCol && c.row === targetRow);
-  const targetRift = world.crisis?.portals?.find(
-    (p) => p.hp > 0 && p.col === targetCol && p.row === targetRow
-  );
-  if (!defender && !targetCity && !targetRift) return null;
-
-  const dist = hexDistance({ col: attacker.col, row: attacker.row }, { col: targetCol, row: targetRow });
-  const tile = world.grid[targetRow]?.[targetCol];
-  if (!tile) return null;
-
-  const attackerFState = attacker.isRogue ? null : world.factions[attacker.factionId];
-  const attackerEra = attacker.era ?? attackerFState?.era ?? 1;
-  const attackerBp = getUnitBlueprintForUnit(
-    attacker,
-    attackerEra,
-    attackerFState?.researchedTechIds,
-    attackerFState?.doctrine,
-    attackerFState?.era ?? attackerEra
-  );
-  const attackerDoc = attackerFState
-    ? computeDoctrineBonuses(attackerFState.doctrine, attackerFState.era)
-    : null;
-  const attackerWonders = !attacker.isRogue
-    ? computeFactionWonderBonuses(world.wonders, attacker.factionId)
-    : null;
-
-  const hasIronforgeRuneforgeBonus =
-    !attacker.isRogue &&
-    attacker.factionId === 'ironforge' &&
-    attacker.slot === 'siege' &&
-    (isAdjacentToTerrain(world.grid, attacker.col, attacker.row, 'mountain') ||
-      world.cities.some(
-        (c) =>
-          c.owner === 'ironforge' &&
-          c.building === 'deep_runeforge' &&
-          isAdjacentToTerrain(world.grid, c.col, c.row, 'mountain')
-      ));
-
-  const flankingAlliesCount = world.units.filter(
-    (u) =>
-      u.id !== attacker.id &&
-      u.hp > 0 &&
-      !u.isCivilian &&
-      areUnitsAllied(attacker, u) &&
-      hexDistance({ col: u.col, row: u.row }, { col: targetCol, row: targetRow }) === 1
-  ).length;
-  const flankingBonusPct = flankingAlliesCount * 15;
-
-  const terrainDefensePct = getTerrainDefensePct(tile.terrain);
-  const terrainName =
-    tile.terrain === 'mountain'
-      ? 'Mountain'
-      : tile.terrain === 'forest'
-      ? 'Forest'
-      : tile.terrain === 'marsh'
-      ? 'Swamp'
-      : tile.terrain === 'city'
-      ? 'City'
-      : 'Plains';
-
-  const diffCfg = getDifficultyConfig(world.difficulty);
-  const attackerAiCombatPct =
-    !attacker.isRogue && attackerFState && !attackerFState.isPlayer ? diffCfg.aiCombatPct : 0;
-
-  const modifiers: CombatModifierTag[] = [];
-
-  if (defender) {
-    const defenderFState = defender.isRogue ? null : world.factions[defender.factionId];
-    const defenderEra = defender.era ?? defenderFState?.era ?? 1;
-    const defenderBp = getUnitBlueprintForUnit(
-      defender,
-      defenderEra,
-      defenderFState?.researchedTechIds,
-      defenderFState?.doctrine,
-      defenderFState?.era ?? defenderEra
-    );
-    const defenderBonuses = defenderFState
-      ? computeTechBonuses(defender.factionId, defenderFState.researchedTechIds)
-      : null;
-    const defenderDoc = defenderFState
-      ? computeDoctrineBonuses(defenderFState.doctrine, defenderFState.era)
-      : null;
-    const defenderWonders = !defender.isRogue
-      ? computeFactionWonderBonuses(world.wonders, defender.factionId)
-      : null;
-
-    let rawAtk = attacker.attack * (1 + attacker.veterancy * 0.1);
-    if (attackerWonders && attackerWonders.unitAttackMult > 0) {
-      rawAtk *= 1 + attackerWonders.unitAttackMult;
-      modifiers.push({
-        label: 'World Wonders',
-        valueText: `+${Math.round(attackerWonders.unitAttackMult * 100)}% Atk`,
-        kind: 'positive',
-      });
-    }
-    if (flankingBonusPct > 0) {
-      rawAtk *= 1 + flankingBonusPct / 100;
-      modifiers.push({
-        label: `Flanking (${flankingAlliesCount} ally${flankingAlliesCount > 1 ? 'ies' : ''})`,
-        valueText: `+${flankingBonusPct}% Atk`,
-        kind: 'positive',
-      });
-    }
-    if ((attackerBp.flankBonus || attacker.slot === 'cavalry') && flankingAlliesCount > 0) {
-      rawAtk *= 1.15;
-      modifiers.push({
-        label: 'Cavalry Charge',
-        valueText: '+15% Atk',
-        kind: 'positive',
-      });
-    }
-
-    const defenderIsFortified =
-      Boolean(defender.isFortified) || tile.terrain === 'city' || tile.terrain === 'mountain';
-    if ((attackerBp.siegeBonus || attacker.slot === 'siege') && defenderIsFortified) {
-      const sMult = attackerBp.siegeBonus ?? 1.65;
-      rawAtk *= sMult;
-      modifiers.push({
-        label: 'Siege Assault',
-        valueText: `+${Math.round((sMult - 1) * 100)}% Atk`,
-        kind: 'positive',
-      });
-    }
-    if (attackerDoc && attackerDoc.flankSiegePct > 0 && (flankingAlliesCount > 0 || defenderIsFortified)) {
-      rawAtk *= 1 + attackerDoc.flankSiegePct / 100;
-      modifiers.push({
-        label: 'Crimson Crusade',
-        valueText: `+${attackerDoc.flankSiegePct}% Atk`,
-        kind: 'positive',
-      });
-    }
-    if (hasIronforgeRuneforgeBonus) {
-      rawAtk *= 1.25;
-      modifiers.push({ label: 'Deep Runeforge', valueText: '+25% Atk', kind: 'positive' });
-    }
-    if (attackerAiCombatPct > 0) {
-      rawAtk *= 1 + attackerAiCombatPct / 100;
-      modifiers.push({
-        label: `${diffCfg.name} AI`,
-        valueText: `+${attackerAiCombatPct}% Atk`,
-        kind: 'positive',
-      });
-    }
-
-    const defenderAiCombatPct =
-      !defender.isRogue && defenderFState && !defenderFState.isPlayer ? diffCfg.aiCombatPct : 0;
-    if (defenderAiCombatPct > 0) {
-      modifiers.push({
-        label: `${diffCfg.name} AI`,
-        valueText: `+${defenderAiCombatPct}% Str`,
-        kind: 'negative',
-      });
-    }
-
-    if (terrainDefensePct > 0) {
-      modifiers.push({
-        label: `${terrainName} Cover`,
-        valueText: `+${terrainDefensePct}% Def`,
-        kind: 'negative',
-      });
-    }
-    if (defender.isFortified) {
-      modifiers.push({ label: 'Fortified', valueText: '+6 Def', kind: 'negative' });
-    }
-    if (targetCity && !defender.isRogue && targetCity.owner === defender.factionId && defenderDoc && defenderDoc.cityDefensePct > 0) {
-      modifiers.push({
-        label: 'Iron Bastion',
-        valueText: `+${defenderDoc.cityDefensePct}% City Def`,
-        kind: 'negative',
-      });
-    }
-    if (defenderWonders && (defenderWonders.unitDefenseFlat > 0 || defenderWonders.unitDefenseMult > 0)) {
-      modifiers.push({
-        label: 'Wonder Aegis',
-        valueText: `+${defenderWonders.unitDefenseFlat} / +${Math.round(defenderWonders.unitDefenseMult * 100)}% Def`,
-        kind: 'negative',
-      });
-    }
-
-    const fortifiedDefBonus = defender.isFortified ? 6 : 0;
-    const cityGarrisonBonus =
-      targetCity && !defender.isRogue && targetCity.owner === defender.factionId
-        ? Math.round((((defenderBonuses?.cityDefensePct ?? 0) + (defenderDoc?.cityDefensePct ?? 0)) / 100) * 18) +
-          (targetCity.defenseLevel - 1) * 4
-        : 0;
-    const moonwellForestBonus =
-      !defender.isRogue &&
-      defender.factionId === 'sylvan' &&
-      tile.terrain === 'forest' &&
-      world.cities.some((c) => c.owner === 'sylvan' && c.building === 'moonwell_sanctuary')
-        ? 5
-        : 0;
-
-    const baseTerrainDef = getTerrainDefenseBonus(tile.terrain);
-    const wonderDefMult = 1 + (defenderWonders?.unitDefenseMult ?? 0);
-    const wonderDefFlat = defenderWonders?.unitDefenseFlat ?? 0;
-    const defenderAiDefMult = 1 + defenderAiCombatPct / 100;
-    const totalRawDef =
-      (defender.defense * wonderDefMult * defenderAiDefMult +
-        wonderDefFlat +
-        fortifiedDefBonus +
-        cityGarrisonBonus +
-        moonwellForestBonus +
-        baseTerrainDef) *
-      (1 + terrainDefensePct / 100);
-    const effectiveDefense = totalRawDef * (1 - (attackerBp.armorPierce ?? 0));
-
-    const mitigation = 100 / (100 + Math.max(0, effectiveDefense));
-    let dmg = Math.max(8, Math.round(rawAtk * mitigation));
-
-    if (defenderBp.rangedResist && (dist > 1 || attackerBp.isRanged)) {
-      dmg = Math.max(4, Math.round(dmg * (1 - defenderBp.rangedResist)));
-      modifiers.push({
-        label: 'Ranged Ward',
-        valueText: `-${Math.round(defenderBp.rangedResist * 100)}% Dmg`,
-        kind: 'negative',
-      });
-    }
-    if (defender.isCivilian) {
-      dmg = Math.max(dmg, defender.hp);
-    }
-
-    const targetWillDie = dmg >= defender.hp;
-    let counterDmg = 0;
-    if (!targetWillDie && dist <= defender.range && dist === 1 && defender.attack > 0 && !defender.isCivilian) {
-      const atkTile = world.grid[attacker.row][attacker.col];
-      const atkTerrainPct = getTerrainDefensePct(atkTile.terrain);
-      const atkTerrainDef = getTerrainDefenseBonus(atkTile.terrain);
-      const rawCounter =
-        defender.attack *
-        0.55 *
-        (1 + defender.veterancy * 0.1) *
-        (1 + (defenderWonders?.unitAttackMult ?? 0)) *
-        defenderAiDefMult;
-      const atkWonderMult = 1 + (attackerWonders?.unitDefenseMult ?? 0);
-      const atkWonderFlat = attackerWonders?.unitDefenseFlat ?? 0;
-      const atkAiDefMult = 1 + attackerAiCombatPct / 100;
-      const atkDefTotal =
-        (attacker.defense * atkWonderMult * atkAiDefMult + atkWonderFlat + atkTerrainDef) *
-        (1 + atkTerrainPct / 100);
-      const atkMit = 100 / (100 + Math.max(0, atkDefTotal));
-      counterDmg = Math.max(5, Math.round(rawCounter * atkMit));
-    }
-
-    return {
-      targetType: 'unit',
-      targetName: defenderBp.name,
-      targetFactionName: defender.isVoid
-        ? 'The Abyss'
-        : defender.isRogue
-        ? 'Rogue Raiders'
-        : FACTIONS[defender.factionId].name,
-      targetHp: defender.hp,
-      targetMaxHp: defender.maxHp,
-      expectedDamage: dmg,
-      expectedCounterDamage: counterDmg,
-      attackerWillDie: counterDmg >= attacker.hp,
-      targetWillDieOrCapture: targetWillDie,
-      flankingAlliesCount,
-      flankingBonusPct,
-      terrainDefensePct,
-      terrainName,
-      modifiers,
-    };
-  }
-
-  if (targetCity) {
-    let rawAtk = attacker.attack * (1 + attacker.veterancy * 0.1);
-    if (attackerWonders && attackerWonders.unitAttackMult > 0) {
-      rawAtk *= 1 + attackerWonders.unitAttackMult;
-      modifiers.push({
-        label: 'World Wonders',
-        valueText: `+${Math.round(attackerWonders.unitAttackMult * 100)}% Atk`,
-        kind: 'positive',
-      });
-    }
-    if (flankingBonusPct > 0) {
-      rawAtk *= 1 + flankingBonusPct / 100;
-      modifiers.push({
-        label: `Flanking (${flankingAlliesCount} ally${flankingAlliesCount > 1 ? 'ies' : ''})`,
-        valueText: `+${flankingBonusPct}% Atk`,
-        kind: 'positive',
-      });
-    }
-    if (attackerBp.siegeBonus || attacker.slot === 'siege') {
-      const sMult = attackerBp.siegeBonus ?? 1.65;
-      rawAtk *= sMult;
-      modifiers.push({
-        label: 'Siege Bonus',
-        valueText: `+${Math.round((sMult - 1) * 100)}% Atk`,
-        kind: 'positive',
-      });
-    }
-    if (attackerDoc && attackerDoc.flankSiegePct > 0) {
-      rawAtk *= 1 + attackerDoc.flankSiegePct / 100;
-      modifiers.push({
-        label: 'Crimson Crusade',
-        valueText: `+${attackerDoc.flankSiegePct}% Siege`,
-        kind: 'positive',
-      });
-    }
-    if (hasIronforgeRuneforgeBonus) {
-      rawAtk *= 1.25;
-      modifiers.push({ label: 'Deep Runeforge', valueText: '+25% Atk', kind: 'positive' });
-    }
-    if (attackerAiCombatPct > 0) {
-      rawAtk *= 1 + attackerAiCombatPct / 100;
-      modifiers.push({
-        label: `${diffCfg.name} AI`,
-        valueText: `+${attackerAiCombatPct}% Atk`,
-        kind: 'positive',
-      });
-    }
-
-    const ownerBonuses = targetCity.owner
-      ? computeTechBonuses(targetCity.owner, world.factions[targetCity.owner]?.researchedTechIds ?? [])
-      : null;
-    const ownerDoc = targetCity.owner
-      ? computeDoctrineBonuses(
-          world.factions[targetCity.owner]?.doctrine,
-          world.factions[targetCity.owner]?.era ?? 1
-        )
-      : null;
-    const foundryDefPct =
-      targetCity.building === 'grand_foundry' ? CITY_BUILDINGS.grand_foundry.cityDefensePct ?? 0 : 0;
-    const totalCityDefPct =
-      (ownerBonuses?.cityDefensePct ?? 0) +
-      (ownerDoc?.cityDefensePct ?? 0) +
-      foundryDefPct +
-      terrainDefensePct;
-    modifiers.push({
-      label: 'Fortress Walls',
-      valueText: `+${totalCityDefPct}% Def`,
-      kind: 'negative',
-    });
-
-    const wallMitigation =
-      100 / (100 + totalCityDefPct * 1.05 + (targetCity.defenseLevel - 1) * 14);
-    const dmg = Math.max(10, Math.round(rawAtk * 0.95 * wallMitigation));
-
-    return {
-      targetType: 'city',
-      targetName: targetCity.name,
-      targetFactionName: targetCity.owner ? FACTIONS[targetCity.owner].name : 'Neutral Fortress',
-      targetHp: targetCity.hp,
-      targetMaxHp: targetCity.maxHp,
-      expectedDamage: dmg,
-      expectedCounterDamage: 0,
-      attackerWillDie: false,
-      targetWillDieOrCapture: dmg >= targetCity.hp,
-      flankingAlliesCount,
-      flankingBonusPct,
-      terrainDefensePct,
-      terrainName,
-      modifiers,
-    };
-  }
-
-  if (targetRift && !attacker.isRogue) {
-    let rawAtk = attacker.attack * (1 + attacker.veterancy * 0.1);
-    if (attackerWonders && attackerWonders.unitAttackMult > 0) {
-      rawAtk *= 1 + attackerWonders.unitAttackMult;
-      modifiers.push({
-        label: 'World Wonders',
-        valueText: `+${Math.round(attackerWonders.unitAttackMult * 100)}% Atk`,
-        kind: 'positive',
-      });
-    }
-    if (flankingBonusPct > 0) {
-      rawAtk *= 1 + flankingBonusPct / 100;
-      modifiers.push({
-        label: `Flanking (${flankingAlliesCount} ally${flankingAlliesCount > 1 ? 'ies' : ''})`,
-        valueText: `+${flankingBonusPct}% Atk`,
-        kind: 'positive',
-      });
-    }
-    if (attackerBp.siegeBonus || attacker.slot === 'siege') {
-      const sMult = attackerBp.siegeBonus ?? 1.65;
-      rawAtk *= sMult;
-      modifiers.push({
-        label: 'Siege vs Rift',
-        valueText: `+${Math.round((sMult - 1) * 100)}% Atk`,
-        kind: 'positive',
-      });
-    }
-    if (attackerAiCombatPct > 0) {
-      rawAtk *= 1 + attackerAiCombatPct / 100;
-      modifiers.push({
-        label: `${diffCfg.name} AI`,
-        valueText: `+${attackerAiCombatPct}% Atk`,
-        kind: 'positive',
-      });
-    }
-    modifiers.push({
-      label: 'Abyssal Ward',
-      valueText: `+${targetRift.defense} Def`,
-      kind: 'negative',
-    });
-    const riftMitigation = 100 / (100 + targetRift.defense * 2 + terrainDefensePct * 0.5);
-    const dmg = Math.max(14, Math.round(rawAtk * riftMitigation));
-    return {
-      targetType: 'rift',
-      targetName: 'Abyssal Rift Portal',
-      targetFactionName: 'The Abyss',
-      targetHp: targetRift.hp,
-      targetMaxHp: targetRift.maxHp,
-      expectedDamage: dmg,
-      expectedCounterDamage: 0,
-      attackerWillDie: false,
-      targetWillDieOrCapture: dmg >= targetRift.hp,
-      flankingAlliesCount,
-      flankingBonusPct,
-      terrainDefensePct,
-      terrainName,
-      modifiers,
-    };
-  }
-
-  return null;
-}
-
-export function resolveUnitAttack(
-  world: WorldState,
-  attacker: UnitInstance,
-  targetCol: number,
-  targetRow: number
-): CombatOutcome {
-  const preview = calculateCombatPreview(world, attacker, targetCol, targetRow);
-  const defender = world.units.find(
-    (u) => u.hp > 0 && u.col === targetCol && u.row === targetRow
-  );
-  const targetCity = world.cities.find((c) => c.col === targetCol && c.row === targetRow);
-  const dist = hexDistance({ col: attacker.col, row: attacker.row }, { col: targetCol, row: targetRow });
-
-  attacker.hasAttacked = true;
-  attacker.movesLeft = 0;
-  attacker.isFortified = false;
-
-  const attackerFState = attacker.isRogue ? null : world.factions[attacker.factionId];
-  const attackerEra = attacker.era ?? attackerFState?.era ?? 1;
-  const attackerBp = getUnitBlueprintForUnit(
-    attacker,
-    attackerEra,
-    attackerFState?.researchedTechIds,
-    attackerFState?.doctrine,
-    attackerFState?.era ?? attackerEra
-  );
-
-  if (defender && preview) {
-    const dmg = preview.expectedDamage;
-    defender.hp = Math.max(0, defender.hp - dmg);
-
-    let rootedTarget = false;
-    const targetKilled = defender.hp <= 0;
-    if (!targetKilled && attackerBp.rootsTarget) {
-      defender.rooted = true;
-      rootedTarget = true;
-    }
-
-    let counterDmg = 0;
-    let attackerKilled = false;
-
-    let plunderedTraderGold = 0;
-    if (targetKilled) {
-      attacker.kills += 1;
-      attacker.veterancy = Math.min(3, attacker.kills);
-      if (!attacker.isRogue) {
-        world.factions[attacker.factionId].kills += 1;
-      }
-      if (isTraderUnit(defender)) {
-        const activeRoute = getTradeRouteForUnit(world, defender.id);
-        const routeVal = activeRoute
-          ? activeRoute.goldPerTurn +
-            activeRoute.sciencePerTurn +
-            activeRoute.foodPerTurn +
-            activeRoute.productionPerTurn
-          : 0;
-        const loot = 50 + Math.round(routeVal * 2);
-        if (activeRoute) {
-          cancelTradeRoute(world, activeRoute.id);
-        }
-        defender.activeTradeRouteId = null;
-        if (!attacker.isRogue && world.factions[attacker.factionId]) {
-          world.factions[attacker.factionId].gold += loot;
-          plunderedTraderGold = loot;
-        }
-      }
-      awardUnitXp(world, attacker, 55);
-    } else {
-      awardUnitXp(world, attacker, 35);
-      if (preview.expectedCounterDamage > 0) {
-        counterDmg = preview.expectedCounterDamage;
-        attacker.hp = Math.max(0, attacker.hp - counterDmg);
-        if (attacker.hp <= 0) {
-          attackerKilled = true;
-          defender.kills += 1;
-          defender.veterancy = Math.min(3, defender.kills);
-          if (!defender.isRogue) {
-            world.factions[defender.factionId].kills += 1;
-          }
-          awardUnitXp(world, defender, 45);
-        } else {
-          awardUnitXp(world, defender, 25);
-        }
-      } else {
-        awardUnitXp(world, defender, 20);
-      }
-    }
-
-    const splashRes = applyElderDragonSplash(
-      world,
-      attacker,
-      attackerBp,
-      targetCol,
-      targetRow,
-      dmg,
-      defender.id
-    );
-    const aoeHits = splashRes.aoeHits;
-    let soulHarvested = splashRes.soulHarvested;
-
-    if (targetKilled) {
-      const sh = grantSoulOssuaryHarvest(world, targetCol, targetRow);
-      if (sh) soulHarvested = sh;
-    }
-    if (attackerKilled) {
-      const sh = grantSoulOssuaryHarvest(world, attacker.col, attacker.row);
-      if (sh) soulHarvested = sh;
-    }
-
-    let raisedMinion: UnitInstance | null = null;
-    if (targetKilled && !attacker.isRogue && attacker.factionId === 'necropolis') {
-      const hexOccupied = world.units.some(
-        (u) => u.hp > 0 && u.col === targetCol && u.row === targetRow
-      );
-      if (!hexOccupied) {
-        const necState = world.factions.necropolis;
-        raisedMinion = createUnitFromBlueprint(
-          'necropolis',
-          'melee',
-          targetCol,
-          targetRow,
-          necState.era,
-          true,
-          necState.researchedTechIds
-        );
-        world.units.push(raisedMinion);
-      }
-    }
-
-    let spawnedSwarm: UnitInstance | null = null;
-    if (targetKilled && !attacker.isRogue && attackerBp.spawnsSwarm) {
-      const openHex = findOpenAdjacentHex(world, targetCol, targetRow);
-      if (openHex) {
-        const devState = world.factions[attacker.factionId];
-        spawnedSwarm = createUnitFromBlueprint(
-          attacker.factionId,
-          'melee',
-          openHex.col,
-          openHex.row,
-          devState.era,
-          true,
-          devState.researchedTechIds
-        );
-        world.units.push(spawnedSwarm);
-      }
-    }
-
-    // If a melee non-rogue unit killed the last defender on a Rogue Encampment (or advances on kill), clear camp
-    let clearedCampGold = 0;
-    let discoveredRuin: RuinDiscoveryResult | null = null;
-    if (
-      targetKilled &&
-      !attacker.isRogue &&
-      !attackerKilled &&
-      dist === 1 &&
-      !raisedMinion
-    ) {
-      const targetTile = world.grid[targetRow]?.[targetCol];
-      const occupiedAfter = world.units.some(
-        (u) => u.hp > 0 && u.id !== attacker.id && u.col === targetCol && u.row === targetRow
-      );
-      const isHostileCity = Boolean(targetCity && targetCity.owner !== attacker.factionId);
-      if (!occupiedAfter && !isHostileCity && targetTile && (targetTile.rogueCamp || targetTile.hasRuin)) {
-        const moveCost = getUnitMoveCost(
-          targetTile,
-          attacker,
-          attackerEra,
-          attackerFState?.researchedTechIds
-        );
-        if (Number.isFinite(moveCost)) {
-          attacker.col = targetCol;
-          attacker.row = targetRow;
-          const campRes = clearRogueCampIfPresent(world, attacker);
-          if (campRes?.cleared) clearedCampGold += campRes.goldAwarded;
-          discoveredRuin = checkAndTriggerAncientRuin(world, attacker);
-        }
-      }
-    }
-
-    let killHealed = 0;
-    if (targetKilled && !attacker.isRogue && !attackerKilled && attackerFState) {
-      const killHealBonus = computeDoctrineBonuses(
-        attackerFState.doctrine,
-        attackerFState.era
-      ).killHealBonus;
-      if (killHealBonus > 0 && attacker.hp < attacker.maxHp) {
-        const beforeHp = attacker.hp;
-        attacker.hp = Math.min(attacker.maxHp, attacker.hp + killHealBonus);
-        killHealed = attacker.hp - beforeHp;
-      }
-    }
-
-    return {
-      damageToTarget: dmg,
-      counterDamage: counterDmg,
-      targetKilled,
-      attackerKilled,
-      cityCaptured: false,
-      raisedMinion,
-      spawnedSwarm,
-      rootedTarget,
-      killHealed,
-      aoeHits,
-      soulHarvested,
-      clearedCampGold,
-      plunderedTraderGold,
-      discoveredRuin,
-    };
-  }
-
-  if (targetCity && preview && !attacker.isRogue) {
-    const dmg = preview.expectedDamage;
-    targetCity.hp = Math.max(0, targetCity.hp - dmg);
-    let cityCaptured = false;
-
-    if (targetCity.hp <= 0) {
-      const prevOwner = targetCity.owner;
-      if (prevOwner) {
-        const prevState = world.factions[prevOwner];
-        if (prevState && prevState.ascensionCityId === targetCity.id && !prevState.ascensionCompleted) {
-          prevState.ascensionCityId = null;
-          prevState.ascensionProgress = 0;
-        }
-      }
-      if (targetCity.activeWonder && prevOwner) {
-        const refund = Math.round(targetCity.activeWonder.goldInvested * 0.5);
-        world.factions[prevOwner].gold += refund;
-        targetCity.activeWonder = null;
-      }
-      targetCity.owner = attacker.factionId;
-      targetCity.hp = Math.round(targetCity.maxHp * 0.65);
-      transferCityTerritoryOwnership(world, targetCity, attacker.factionId);
-      for (const w of world.wonders ?? []) {
-        if (w.cityId === targetCity.id) {
-          w.owner = attacker.factionId;
-          const wt = world.grid[w.row]?.[w.col];
-          if (wt) wt.owner = attacker.factionId;
-        }
-      }
-      world.factions[attacker.factionId].citiesCaptured += 1;
-      cityCaptured = true;
-      awardUnitXp(world, attacker, 55);
-      const hexOccupied = world.units.some(
-        (u) => u.hp > 0 && u.id !== attacker.id && u.col === targetCol && u.row === targetRow
-      );
-      if (dist === 1 && !hexOccupied) {
-        attacker.col = targetCol;
-        attacker.row = targetRow;
-      }
-    } else {
-      awardUnitXp(world, attacker, 30);
-    }
-
-    const splashRes = applyElderDragonSplash(
-      world,
-      attacker,
-      attackerBp,
-      targetCol,
-      targetRow,
-      dmg,
-      null
-    );
-
-    return {
-      damageToTarget: dmg,
-      counterDamage: 0,
-      targetKilled: false,
-      attackerKilled: false,
-      cityCaptured,
-      raisedMinion: null,
-      spawnedSwarm: null,
-      rootedTarget: false,
-      aoeHits: splashRes.aoeHits,
-      soulHarvested: splashRes.soulHarvested,
-      clearedCampGold: 0,
-      discoveredRuin: null,
-    };
-  }
-
-  const targetRift = world.crisis?.portals?.find(
-    (p) => p.hp > 0 && p.col === targetCol && p.row === targetRow
-  );
-  if (targetRift && preview && !attacker.isRogue) {
-    const dmg = preview.expectedDamage;
-    targetRift.hp = Math.max(0, targetRift.hp - dmg);
-    let riftDestroyed: CombatOutcome['riftDestroyed'] = null;
-
-    if (targetRift.hp <= 0) {
-      const fState = world.factions[attacker.factionId];
-      fState.gold += RIFT_DESTROY_GOLD;
-      fState.riftsDestroyed = (fState.riftsDestroyed ?? 0) + 1;
-      if (fState.activeTechId) {
-        fState.activeTechProgress += RIFT_DESTROY_SCIENCE;
-        const node = getResolvedTechNode(fState.activeTechId, attacker.factionId);
-        if (node && fState.activeTechProgress >= node.scienceCost) {
-          const overflow = fState.activeTechProgress - node.scienceCost;
-          completeTechResearch(world, attacker.factionId, fState.activeTechId, true);
-          fState.science += overflow;
-        }
-      } else {
-        fState.science += RIFT_DESTROY_SCIENCE;
-      }
-
-      const anyLeft = world.crisis.portals.some((p) => p.hp > 0);
-      if (!anyLeft) {
-        world.crisis.resolved = true;
-      }
-
-      awardUnitXp(world, attacker, 75);
-      riftDestroyed = {
-        col: targetRift.col,
-        row: targetRift.row,
-        goldAwarded: RIFT_DESTROY_GOLD,
-        scienceAwarded: RIFT_DESTROY_SCIENCE,
-        scoreAwarded: RIFT_DESTROY_SCORE,
-        crisisResolved: !anyLeft,
-      };
-    } else {
-      awardUnitXp(world, attacker, 35);
-    }
-
-    const splashRes = applyElderDragonSplash(
-      world,
-      attacker,
-      attackerBp,
-      targetCol,
-      targetRow,
-      dmg,
-      null
-    );
-
-    return {
-      damageToTarget: dmg,
-      counterDamage: 0,
-      targetKilled: Boolean(riftDestroyed),
-      attackerKilled: false,
-      cityCaptured: false,
-      raisedMinion: null,
-      spawnedSwarm: null,
-      rootedTarget: false,
-      aoeHits: splashRes.aoeHits,
-      soulHarvested: splashRes.soulHarvested,
-      clearedCampGold: 0,
-      discoveredRuin: null,
-      riftDestroyed,
-    };
-  }
-
-  return {
-    damageToTarget: 0,
-    counterDamage: 0,
-    targetKilled: false,
-    attackerKilled: false,
-    cityCaptured: false,
-    raisedMinion: null,
-    spawnedSwarm: null,
-    rootedTarget: false,
-    aoeHits: [],
-    soulHarvested: null,
-    clearedCampGold: 0,
-    discoveredRuin: null,
-  };
-}
+registerCombatWorldHooks({
+  awardUnitXp,
+  grantSoulOssuaryHarvest,
+  createUnitFromBlueprint,
+  findOpenAdjacentHex,
+  clearRogueCampIfPresent,
+  checkAndTriggerAncientRuin,
+  transferCityTerritoryOwnership,
+  completeTechResearch,
+  getTradeRouteForUnit,
+  cancelTradeRoute,
+  recordCityCaptureWarmonger,
+});
 
 export interface TradeMarchEvent {
   unit: UnitInstance;
@@ -3747,6 +2951,8 @@ export interface TurnStartOutcome {
   grewCities: { city: CityData; claimedHex: { col: number; row: number } | null }[];
   tradeMarches: TradeMarchEvent[];
   wonderAnnouncements: GlobalAnnouncement[];
+  goldenAgeStarted: boolean;
+  goldenAgeTurnsRemaining: number;
 }
 
 export function startFactionTurn(
@@ -3758,6 +2964,11 @@ export function startFactionTurn(
   const tradeMarches: TradeMarchEvent[] = [];
   const wonderAnnouncements: GlobalAnnouncement[] = [];
   const fState = world.factions[factionId];
+
+  // Natural Warmonger decay (-2 per turn)
+  if ((fState.warmongerPenalty ?? 0) > 0) {
+    fState.warmongerPenalty = Math.max(0, (fState.warmongerPenalty ?? 0) - 2);
+  }
 
   // Progress active World Wonders in owned cities first so new Wonder yields apply immediately on completion
   for (const c of world.cities) {
@@ -3789,6 +3000,20 @@ export function startFactionTurn(
     cancelTradeRoute(world, rid);
   }
 
+  // Progress Empire Happiness & Golden Age state before computing yields
+  const hapBefore = getFactionHappinessSummary(world, factionId);
+  let goldenAgeStarted = false;
+  if ((fState.goldenAgeTurns ?? 0) > 0) {
+    fState.goldenAgeTurns = Math.max(0, (fState.goldenAgeTurns ?? 0) - 1);
+  } else if (hapBefore.netHappiness > 0 && world.cities.some((c) => c.owner === factionId)) {
+    fState.goldenAgePoints = (fState.goldenAgePoints ?? 0) + hapBefore.netHappiness;
+    if (fState.goldenAgePoints >= GOLDEN_AGE_TARGET_POINTS) {
+      fState.goldenAgePoints -= GOLDEN_AGE_TARGET_POINTS;
+      fState.goldenAgeTurns = GOLDEN_AGE_DURATION_TURNS;
+      goldenAgeStarted = true;
+    }
+  }
+
   const docBonuses = computeDoctrineBonuses(fState.doctrine, fState.era);
   const income = getFactionIncome(world, factionId);
   fState.gold += income.gold;
@@ -3799,7 +3024,7 @@ export function startFactionTurn(
       (c) => c.id === fState.ascensionCityId && c.owner === factionId
     );
     if (monCity) {
-      const prodBonus = getCityProductionBonus(monCity, world.tradeRoutes, fState);
+      const prodBonus = getCityProductionBonus(monCity, world.tradeRoutes, fState, world.grid);
       if (prodBonus > 0) {
         fState.ascensionProgress += Math.ceil(prodBonus * 0.5);
       }
@@ -3857,6 +3082,7 @@ export function startFactionTurn(
     12 + Math.round(((bonuses.cityDefensePct + docBonuses.cityDefensePct) / 100) * 20);
   const garrisonHealPerTurn = 15 + bonuses.turnHealBonus;
 
+  const hapNow = getFactionHappinessSummary(world, factionId);
   const cityByPos = new Map<string, CityData>();
   const spawningHives: CityData[] = [];
   for (const c of world.cities) {
@@ -3868,7 +3094,8 @@ export function startFactionTurn(
         world.cities,
         world.tradeRoutes,
         fState,
-        world.wonders
+        world.wonders,
+        hapNow
       );
       const prodRepair = cOut.production > 0 ? Math.ceil(cOut.production * 0.5) : 0;
       c.hp = Math.min(c.maxHp, c.hp + cityHealPerTurn + prodRepair);
@@ -3903,12 +3130,14 @@ export function startFactionTurn(
       }
 
       if (didGrow || claimedHex) {
+        resolveCityWorkedTiles(world, c);
         grewCities.push({ city: c, claimedHex });
       }
     }
   }
 
   const paladins: { col: number; row: number; healAura: number; id: string }[] = [];
+  const medics: { col: number; row: number; id: string }[] = [];
   for (const u of world.units) {
     if (u.isRogue || u.factionId !== factionId || u.hp <= 0) continue;
     const bp = getEffectiveBlueprint(
@@ -3921,6 +3150,9 @@ export function startFactionTurn(
     );
     if (bp.healAura) {
       paladins.push({ col: u.col, row: u.row, healAura: bp.healAura, id: u.id });
+    }
+    if ((u.promotions ?? []).includes('medic')) {
+      medics.push({ col: u.col, row: u.row, id: u.id });
     }
   }
 
@@ -3960,6 +3192,13 @@ export function startFactionTurn(
       if (pal.id !== u.id && hexDistance({ col: pal.col, row: pal.row }, { col: u.col, row: u.row }) <= 1) {
         heal += pal.healAura;
       }
+    }
+    if (
+      medics.some(
+        (med) => hexDistance({ col: med.col, row: med.row }, { col: u.col, row: u.row }) <= 1
+      )
+    ) {
+      heal += 10;
     }
 
     if (heal > 0 && u.hp < u.maxHp) {
@@ -4027,6 +3266,8 @@ export function startFactionTurn(
     grewCities,
     tradeMarches,
     wonderAnnouncements,
+    goldenAgeStarted,
+    goldenAgeTurnsRemaining: fState.goldenAgeTurns ?? 0,
   };
 }
 
@@ -4379,6 +3620,117 @@ export function syncAllDiscoveries(world: WorldState): FactionId[] {
   return newlyDiscoveredForPlayer;
 }
 
+export function getWarmongerThreatLabel(penalty: number): {
+  label: 'None' | 'Low' | 'Moderate' | 'Severe' | 'Pariah';
+  badgeClass: string;
+} {
+  if (penalty >= 85) {
+    return { label: 'Pariah', badgeClass: 'border-red-500/60 bg-red-950/70 text-red-200' };
+  }
+  if (penalty >= 55) {
+    return { label: 'Severe', badgeClass: 'border-rose-500/50 bg-rose-950/60 text-rose-200' };
+  }
+  if (penalty >= 28) {
+    return { label: 'Moderate', badgeClass: 'border-amber-500/50 bg-amber-950/60 text-amber-200' };
+  }
+  if (penalty >= 8) {
+    return { label: 'Low', badgeClass: 'border-yellow-500/40 bg-yellow-950/50 text-yellow-200' };
+  }
+  return { label: 'None', badgeClass: 'border-emerald-500/30 bg-emerald-950/40 text-emerald-200' };
+}
+
+export function recordCityCaptureWarmonger(
+  world: WorldState,
+  conqueror: FactionId,
+  prevOwner: FactionId | null,
+  city: CityData
+) {
+  const conqState = world.factions[conqueror];
+  if (!conqState || !prevOwner || prevOwner === conqueror) return;
+  const victimPenalty = world.factions[prevOwner]?.warmongerPenalty ?? 0;
+  // Capturing cities from a notorious warmonger carries reduced global outrage
+  const mult = victimPenalty >= 45 ? 0.55 : 1;
+  const base = city.isCapital ? 55 : 32;
+  conqState.warmongerPenalty = Math.min(150, (conqState.warmongerPenalty ?? 0) + Math.round(base * mult));
+}
+
+export function denounceFaction(
+  world: WorldState,
+  actor: FactionId,
+  target: FactionId
+): { ok: boolean; cancelledRoutes: number } {
+  if (actor === target) return { ok: false, cancelledRoutes: 0 };
+  const aState = world.factions[actor];
+  const tState = world.factions[target];
+  if (!aState || !tState || aState.isEliminated || tState.isEliminated) {
+    return { ok: false, cancelledRoutes: 0 };
+  }
+  const rel = getRelation(world, actor, target);
+  rel.discovered = true;
+  rel.openBorders = false;
+
+  if (!Array.isArray(tState.denouncedBy)) tState.denouncedBy = [];
+  const already = tState.denouncedBy.includes(actor);
+  if (!already) {
+    tState.denouncedBy.push(actor);
+  }
+
+  // Sever any defensive coalition pact between them
+  if (Array.isArray(aState.coalitionWith)) {
+    aState.coalitionWith = aState.coalitionWith.filter((id) => id !== target);
+  }
+  if (Array.isArray(tState.coalitionWith)) {
+    tState.coalitionWith = tState.coalitionWith.filter((id) => id !== actor);
+  }
+
+  // Cancel all Trade Routes between actor and target
+  let cancelledRoutes = 0;
+  if (Array.isArray(world.tradeRoutes)) {
+    const brokenIds = world.tradeRoutes
+      .filter((r) => {
+        const origin = world.cities.find((c) => c.id === r.originCityId);
+        const dest = world.cities.find((c) => c.id === r.destCityId);
+        const oOwner = origin?.owner;
+        const dOwner = dest?.owner;
+        return (
+          (oOwner === actor && dOwner === target) ||
+          (oOwner === target && dOwner === actor)
+        );
+      })
+      .map((r) => r.id);
+    for (const rid of brokenIds) {
+      if (cancelTradeRoute(world, rid)) cancelledRoutes += 1;
+    }
+  }
+
+  return { ok: !already, cancelledRoutes };
+}
+
+export function formDefensiveCoalition(
+  world: WorldState,
+  a: FactionId,
+  b: FactionId
+): boolean {
+  if (a === b) return false;
+  const fA = world.factions[a];
+  const fB = world.factions[b];
+  if (!fA || !fB || fA.isEliminated || fB.isEliminated) return false;
+  const rel = getRelation(world, a, b);
+  if (rel.status === 'war') return false;
+
+  if (!Array.isArray(fA.coalitionWith)) fA.coalitionWith = [];
+  if (!Array.isArray(fB.coalitionWith)) fB.coalitionWith = [];
+  if (fA.coalitionWith.includes(b) && fB.coalitionWith.includes(a)) {
+    return false;
+  }
+
+  if (!fA.coalitionWith.includes(b)) fA.coalitionWith.push(b);
+  if (!fB.coalitionWith.includes(a)) fB.coalitionWith.push(a);
+  rel.discovered = true;
+  rel.openBorders = true;
+  return true;
+}
+
 export function declareWarBetween(
   world: WorldState,
   initiator: FactionId,
@@ -4391,6 +3743,15 @@ export function declareWarBetween(
   rel.status = 'war';
   rel.warStartTurn = world.turn;
   rel.openBorders = false;
+
+  const fInit = world.factions[initiator];
+  const fTarget = world.factions[target];
+  if (fInit?.coalitionWith) {
+    fInit.coalitionWith = fInit.coalitionWith.filter((id) => id !== target);
+  }
+  if (fTarget?.coalitionWith) {
+    fTarget.coalitionWith = fTarget.coalitionWith.filter((id) => id !== initiator);
+  }
 
   // Sever any active trade routes between warring kingdoms
   if (Array.isArray(world.tradeRoutes)) {
@@ -4525,6 +3886,29 @@ export function getDiplomaticRelationship(
   if (world.crisis?.triggered && !world.crisis.resolved) {
     score += CRISIS_COMMON_THREAT_BONUS;
     factors.push({ label: 'Common Threat (Abyssal Rift)', delta: CRISIS_COMMON_THREAT_BONUS });
+  }
+
+  const targetWarmonger = fB?.warmongerPenalty ?? 0;
+  if (targetWarmonger > 0) {
+    const sens = FACTIONS[factionA]?.personality.warmongerSensitivity ?? 1;
+    const wmPenalty = Math.round((targetWarmonger * sens) / 2);
+    if (wmPenalty >= 4) {
+      score -= wmPenalty;
+      factors.push({ label: 'Warmonger Threat', delta: -wmPenalty });
+    }
+  }
+
+  const isDenounced =
+    Boolean(fB?.denouncedBy?.includes(factionA)) ||
+    Boolean(fA?.denouncedBy?.includes(factionB));
+  if (isDenounced) {
+    score -= 25;
+    factors.push({ label: 'Denounced', delta: -25 });
+  }
+
+  if (fA?.coalitionWith?.includes(factionB)) {
+    score += 25;
+    factors.push({ label: 'Defensive Coalition', delta: 25 });
   }
 
   const label: DiplomaticRelationshipSummary['label'] =

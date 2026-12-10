@@ -42,6 +42,7 @@ export function TradeRouteModal({
   const activeOriginCity = activeRoute
     ? world.cities.find((c) => c.id === activeRoute.originCityId) ?? originCity
     : originCity;
+  const cannotEstablishNow = !activeRoute && (trader.hasAttacked || trader.rooted);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
@@ -255,16 +256,20 @@ export function TradeRouteModal({
 
                           <button
                             type="button"
-                            disabled={isAiTurn || isCurrentDest}
+                            disabled={isAiTurn || isCurrentDest || cannotEstablishNow}
                             onClick={() => onEstablishRoute(trader, originCity, opt.city.id)}
                             className={`min-h-[36px] px-3 py-1.5 rounded-xs border text-xs font-display font-bold uppercase tracking-wider shrink-0 transition-colors ${
                               isCurrentDest
                                 ? 'border-[#38bdf8]/60 bg-[#0e2234] text-[#7dd3fc] cursor-default'
+                                : cannotEstablishNow
+                                ? 'border-[#332c20] bg-[#10131a] text-[#78716c] cursor-not-allowed'
                                 : 'border-[#e2be73] bg-gradient-to-b from-[#3d2e14] to-[#261c0b] text-[#fef3c7] hover:brightness-115 cursor-pointer'
                             }`}
                           >
                             {isCurrentDest
                               ? 'Active Route'
+                              : cannotEstablishNow
+                              ? 'Ready Next Turn'
                               : activeRoute
                               ? 'Switch Route'
                               : 'Establish Route'}

@@ -1,4 +1,17 @@
-import { Award, Compass, Crown, Flame, Handshake, LockOpen, Shield, Swords, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Award,
+  Compass,
+  Crown,
+  Flame,
+  Handshake,
+  LockOpen,
+  Megaphone,
+  Shield,
+  ShieldCheck,
+  Swords,
+  X,
+} from 'lucide-react';
 import { getDifficultyConfig } from '../data/difficulty';
 import { DOCTRINES, getDoctrineTierForEra } from '../data/doctrines';
 import {
@@ -7,6 +20,7 @@ import {
   getPeaceTreatyTerms,
   getRelation,
   getRelativeStrengthLabel,
+  getWarmongerThreatLabel,
   WorldState,
 } from '../game/engine';
 import { ERA_ROMAN, FACTIONS } from '../game/factions';
@@ -22,6 +36,7 @@ interface DiplomacyModalProps {
   onDeclareWar: (targetId: FactionId) => void;
   onOfferPeace: (targetId: FactionId) => void;
   onToggleOpenBorders: (targetId: FactionId) => void;
+  onDenounce: (targetId: FactionId) => void;
 }
 
 export function DiplomacyModal({
@@ -33,10 +48,13 @@ export function DiplomacyModal({
   onDeclareWar,
   onOfferPeace,
   onToggleOpenBorders,
+  onDenounce,
 }: DiplomacyModalProps) {
   if (!open) return null;
 
   const playerState = world.factions[world.playerFaction];
+  const playerWarmonger = playerState.warmongerPenalty ?? 0;
+  const playerWmBadge = getWarmongerThreatLabel(playerWarmonger);
   const crisisActive = Boolean(world.crisis?.triggered && !world.crisis.resolved);
   const diffCfg = getDifficultyConfig(world.difficulty);
 
@@ -90,15 +108,28 @@ export function DiplomacyModal({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 font-mono-num whitespace-nowrap">
-            <Award className="w-3.5 h-3.5 shrink-0" style={{ color: diffCfg.accentHex }} />
-            <span className="font-display font-bold" style={{ color: diffCfg.accentHex }}>
-              {diffCfg.name}
-            </span>
-            <span className="text-[#9ca3af]">
-              · AI {diffCfg.aiYieldPct}% Yields
-              {diffCfg.aiCombatPct > 0 ? ` · +${diffCfg.aiCombatPct}% Combat` : ''}
-            </span>
+          <div className="flex items-center gap-2 font-mono-num whitespace-nowrap">
+            {playerWarmonger > 0 && (
+              <span
+                title="Capturing rival cities increases your global Warmonger Threat, lowering AI relations and provoking denouncements or coalitions (-2 decay/turn)."
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-xs border text-[10px] font-bold ${playerWmBadge.badgeClass}`}
+              >
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+                <span>
+                  Warmonger: {playerWmBadge.label} ({playerWarmonger})
+                </span>
+              </span>
+            )}
+            <div className="flex items-center gap-1.5">
+              <Award className="w-3.5 h-3.5 shrink-0" style={{ color: diffCfg.accentHex }} />
+              <span className="font-display font-bold" style={{ color: diffCfg.accentHex }}>
+                {diffCfg.name}
+              </span>
+              <span className="text-[#9ca3af]">
+                · AI {diffCfg.aiYieldPct}% Yields
+                {diffCfg.aiCombatPct > 0 ? ` · +${diffCfg.aiCombatPct}% Combat` : ''}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -267,9 +298,16 @@ export function DiplomacyModal({
                         <span>
                           You are <strong className={strengthColor}>{strengthLabel}</strong>
                         </span>
+                        <span aria-hidden="true">·</span>
+                        <span
+                          title={fDef.personality.summary}
+                          className="text-[#d6cbb3] font-sans font-semibold"
+                        >
+                          {fDef.personality.archetype}
+                        </span>
                       </div>
 
-                      {/* Chosen Doctrine Badge & Alignment Note */}
+                      {/* Chosen Doctrine, Coalition, Warmonger & Alignment Badges */}
                       <div className="flex items-center gap-2 mt-1.5 flex-wrap">
                         {docDef ? (
                           <span
@@ -290,6 +328,32 @@ export function DiplomacyModal({
                             No Doctrine
                           </span>
                         )}
+
+                        {(playerState.coalitionWith ?? []).includes(fid) && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs text-[10px] font-display font-bold uppercase tracking-wider border border-[#38bdf8]/60 bg-[#0f2536] text-[#bae6fd]">
+                            <ShieldCheck className="w-3 h-3 shrink-0" />
+                            <span>Coalition Pact</span>
+                          </span>
+                        )}
+
+                        {((fState.denouncedBy ?? []).includes(world.playerFaction) ||
+                          (playerState.denouncedBy ?? []).includes(fid)) && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs text-[10px] font-display font-bold uppercase tracking-wider border border-[#fb923c]/60 bg-[#2d160c] text-[#fed7aa]">
+                            <Megaphone className="w-3 h-3 shrink-0" />
+                            <span>Denounced</span>
+                          </span>
+                        )}
+
+                        {(fState.warmongerPenalty ?? 0) >= 8 && (() => {
+                          const wm = getWarmongerThreatLabel(fState.warmongerPenalty ?? 0);
+                          return (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-xs text-[10px] font-mono-num font-bold border ${wm.badgeClass}`}
+                            >
+                              Warmonger: {wm.label} ({fState.warmongerPenalty})
+                            </span>
+                          );
+                        })()}
 
                         {relSummary.doctrineAlignment === 'same' && (
                           <span className="text-[11px] font-semibold text-[#6ee7b7]">
@@ -327,6 +391,23 @@ export function DiplomacyModal({
                         >
                           <LockOpen className="w-3.5 h-3.5 shrink-0" />
                           <span>{rel.openBorders ? 'Borders: Open' : 'Open Borders'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={
+                            isAiTurn || (fState.denouncedBy ?? []).includes(world.playerFaction)
+                          }
+                          onClick={() => onDenounce(fid)}
+                          title="Publicly denounce this kingdom — severs Open Borders & active Trade Routes (-25 Relations)"
+                          className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1.5 rounded-xs border border-[#b45309] bg-[#2a1a0d] text-xs font-semibold text-[#fed7aa] hover:bg-[#3d2511] hover:border-[#fb923c] transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                        >
+                          <Megaphone className="w-3.5 h-3.5 text-[#fb923c] shrink-0" />
+                          <span>
+                            {(fState.denouncedBy ?? []).includes(world.playerFaction)
+                              ? 'Denounced'
+                              : 'Denounce'}
+                          </span>
                         </button>
 
                         <button

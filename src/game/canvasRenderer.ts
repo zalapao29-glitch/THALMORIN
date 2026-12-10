@@ -1,12 +1,17 @@
+import { RESOURCE_DEFS } from './citySystem';
+import type { CombatPreview } from './combatSystem';
 import { ERA_ROMAN, FACTIONS } from './factions';
 import {
+  areUnitsAllied,
   GRID_COLS,
   GRID_ROWS,
   HEX_HEIGHT,
   HEX_RADIUS,
   HEX_WIDTH,
+  hexDistance,
   hexKey,
   hexToPixel,
+  isCivilianUnit,
   TILT_Y,
 } from './hexMath';
 import { getCitySprite, getSpriteDimensions, getTileTexture, getWaterTexture, isSpriteReady } from './spriteLoader';
@@ -21,6 +26,7 @@ import {
   ImpactFlash,
   MoveAnim,
   ProjectileAnim,
+  ResourceId,
   TradeRoute,
   UnitInstance,
   VisibilityState,
@@ -46,6 +52,7 @@ export interface RenderContextData {
   selectedHex: HexCoord | null;
   hoveredHex: HexCoord | null;
   reachableHexes: Map<string, number>;
+  zocStopKeys?: Set<string>;
   attackableUnitKeys: Set<string>;
   attackableCityKeys: Set<string>;
   attackableRiftKeys?: Set<string>;
@@ -53,6 +60,9 @@ export interface RenderContextData {
   bridgeTargetKeys?: Set<string>;
   spawnTargetKeys?: Set<string>;
   trespassTargetKeys?: Set<string>;
+  selectedUnitCoord?: HexCoord | null;
+  hoveredAttackTarget?: HexCoord | null;
+  hoveredAttackPreview?: CombatPreview | null;
   tradeRoutes?: TradeRoute[];
   rifts?: AbyssalRiftPortal[];
   moveAnims: Map<string, MoveAnim>;
@@ -171,8 +181,8 @@ export function renderGameCanvas(
   // PASS 2: Bridges spanning across connected water channels with submerged wooden pilings
   drawWaterBridges(ctx, data.grid, data.timeMs, data.visibility);
 
-  // PASS 2b: Subtle Paved Roads created by Caravan Trade Routes
-  drawCaravanRoads(ctx, data.grid, sortedTiles, data.visibility);
+  // PASS 2b: Subtle Paved Roads constructed by Builders
+  drawRoads(ctx, data.grid, sortedTiles, data.visibility);
 
   // PASS 3: Faint Translucent Hex Grid aligned flush with tile bases (very faint between connected water hexes)
   ctx.save();
@@ -228,6 +238,7 @@ export function renderGameCanvas(
     const [cStr, rStr] = key.split(',');
     const { x, y } = hexToPixel(Number(cStr), Number(rStr));
     const isTrespass = data.trespassTargetKeys?.has(key) ?? false;
+    const isZocStop = !isTrespass && (data.zocStopKeys?.has(key) ?? false);
     ctx.save();
     traceTiltedHexPath(ctx, x, y, HEX_RADIUS - 1.5);
     if (isTrespass) {
@@ -236,6 +247,14 @@ export function renderGameCanvas(
       ctx.strokeStyle = `rgba(249, 115, 22, ${0.84 + pulse * 0.16})`;
       ctx.lineWidth = 2.2;
       ctx.setLineDash([5, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else if (isZocStop) {
+      ctx.fillStyle = `rgba(251, 146, 60, ${0.15 + pulse * 0.08})`;
+      ctx.fill();
+      ctx.strokeStyle = `rgba(251, 146, 60, ${0.78 + pulse * 0.18})`;
+      ctx.lineWidth = 1.9;
+      ctx.setLineDash([4, 3]);
       ctx.stroke();
       ctx.setLineDash([]);
     } else {
@@ -486,6 +505,13 @@ export function renderGameCanvas(
         draw: () => drawRogueEncampment(ctx, tile, x, y, data.timeMs),
       });
     }
+    if (tile.resource && tile.terrain !== 'city') {
+      const resId = tile.resource;
+      props.push({
+        sortY: y + 0.5,
+        draw: () => drawResourceDeposit(ctx, tile, resId, x, y, data.timeMs),
+      });
+    }
   }
 
   if (data.rifts && data.rifts.length > 0) {
@@ -586,6 +612,128 @@ export function renderGameCanvas(
     ctx.strokeText(ft.text, ft.x, riseY);
     ctx.fillStyle = ft.color;
     ctx.fillText(ft.text, ft.x, riseY);
+    ctx.restore();
+  }
+
+  // PASS 7b: Interactive Tactical Combat Trajectory, Flanking Rings & Projected Damage Pill
+  if (
+    data.hoveredAttackPreview &&
+    data.hoveredAttackTarget &&
+    data.selectedUnitCoord
+  ) {
+    const preview = data.hoveredAttackPreview;
+    const fromCoord = data.selectedUnitCoord;
+    const targetCoord = data.hoveredAttackTarget;
+    const fromPt = hexToPixel(fromCoord.col, fromCoord.row);
+    const toPt = hexToPixel(targetCoord.col, targetCoord.row);
+
+    const attackerUnit = data.units.find(
+      (u) =>
+        !u.isRogue &&
+        u.hp > 0 &&
+        u.col === fromCoord.col &&
+        u.row === fromCoord.row &&
+        u.factionId === data.playerFaction
+    );
+
+    // Highlight allied flanking military units adjacent to target
+    if (attackerUnit && preview.flankingAlliesCount > 0) {
+      for (const ally of data.units) {
+        if (ally.hp <= 0 || ally.id === attackerUnit.id || isCivilianUnit(ally) || ally.attack <= 0) {
+          continue;
+        }
+        if (!areUnitsAllied(attackerUnit, ally)) continue;
+        if (hexDistance(ally, targetCoord) !== 1) continue;
+
+        const aPt = hexToPixel(ally.col, ally.row);
+        ctx.save();
+        ctx.strokeStyle = `rgba(52, 211, 153, ${0.72 + pulse * 0.25})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(aPt.x, aPt.y + 4, 18 + pulse * 2, (18 + pulse * 2) * TILT_Y, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.font = '800 8.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#07090d';
+        ctx.strokeText('FLANK +15%', aPt.x, aPt.y - 26);
+        ctx.fillStyle = '#6ee7b7';
+        ctx.fillText('FLANK +15%', aPt.x, aPt.y - 26);
+        ctx.restore();
+      }
+    }
+
+    // Draw dashed curved tactical attack arc from attacker to target
+    const midX = (fromPt.x + toPt.x) * 0.5;
+    const dist = Math.hypot(toPt.x - fromPt.x, toPt.y - fromPt.y);
+    const arcLift = Math.min(44, Math.max(18, dist * 0.22));
+    const midY = (fromPt.y + toPt.y) * 0.5 - arcLift;
+
+    ctx.save();
+    ctx.strokeStyle = preview.targetWillDieOrCapture
+      ? 'rgba(52, 211, 153, 0.92)'
+      : 'rgba(248, 113, 113, 0.92)';
+    ctx.lineWidth = 2.4;
+    ctx.setLineDash([6, 4]);
+    ctx.lineDashOffset = -(data.timeMs * 0.03) % 20;
+    ctx.beginPath();
+    ctx.moveTo(fromPt.x, fromPt.y - 8);
+    ctx.quadraticCurveTo(midX, midY, toPt.x, toPt.y - 10);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Arrowhead tangent at end of quadratic curve (derivative at t=1 is P2 - P1)
+    const tx = toPt.x - midX;
+    const ty = toPt.y - 10 - midY;
+    const angle = Math.atan2(ty, tx);
+    const headLen = 8;
+    ctx.fillStyle = preview.targetWillDieOrCapture ? '#6ee7b7' : '#fca5a5';
+    ctx.beginPath();
+    ctx.moveTo(toPt.x, toPt.y - 10);
+    ctx.lineTo(
+      toPt.x - headLen * Math.cos(angle - Math.PI / 6),
+      toPt.y - 10 - headLen * Math.sin(angle - Math.PI / 6)
+    );
+    ctx.lineTo(
+      toPt.x - headLen * Math.cos(angle + Math.PI / 6),
+      toPt.y - 10 - headLen * Math.sin(angle + Math.PI / 6)
+    );
+    ctx.closePath();
+    ctx.fill();
+
+    // Compact projected damage pill above target hex
+    const dmgLabel = preview.targetWillDieOrCapture
+      ? preview.targetType === 'city'
+        ? `CAPTURE (-${preview.expectedDamage})`
+        : preview.targetType === 'rift'
+        ? `SEAL (-${preview.expectedDamage})`
+        : `LETHAL (-${preview.expectedDamage})`
+      : `-${preview.expectedDamage} DMG`;
+    const counterLabel =
+      preview.expectedCounterDamage > 0 ? ` · -${preview.expectedCounterDamage} RET` : '';
+    const fullText = `${dmgLabel}${counterLabel}`;
+
+    ctx.font = '700 10px "JetBrains Mono", monospace';
+    const textW = ctx.measureText(fullText).width;
+    const pillW = textW + 14;
+    const pillH = 18;
+    const pillX = toPt.x - pillW / 2;
+    const pillY = toPt.y - 44;
+
+    ctx.fillStyle = 'rgba(11, 14, 20, 0.92)';
+    ctx.strokeStyle = preview.targetWillDieOrCapture ? '#34d399' : '#f87171';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(pillX, pillY, pillW, pillH, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = preview.targetWillDieOrCapture ? '#a7f3d0' : '#fecaca';
+    ctx.fillText(fullText, toPt.x, pillY + pillH / 2 + 0.5);
     ctx.restore();
   }
 
@@ -1505,7 +1653,7 @@ function drawUnexploredBaseTile(
       const a = verts[edgeIdx];
       const b = verts[(edgeIdx + 1) % 6];
       ctx.save();
-      ctx.fillStyle = '#07090e';
+      ctx.fillStyle = '#0c0a08';
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
@@ -1519,8 +1667,24 @@ function drawUnexploredBaseTile(
 
   ctx.save();
   traceTiltedHexPath(ctx, x, y, HEX_RADIUS + 0.6);
-  ctx.fillStyle = '#080b10';
+  ctx.fillStyle = '#13100c';
   ctx.fill();
+
+  // Subtle dark parchment cartography hatching
+  ctx.clip();
+  ctx.strokeStyle = 'rgba(197, 155, 73, 0.05)';
+  ctx.lineWidth = 0.7;
+  if ((tile.col + tile.row) % 2 === 0) {
+    ctx.beginPath();
+    ctx.moveTo(x - 18, y - 9);
+    ctx.lineTo(x + 18, y + 9);
+    ctx.stroke();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(x - 16, y + 8);
+    ctx.lineTo(x + 16, y - 8);
+    ctx.stroke();
+  }
   ctx.restore();
 }
 
@@ -1533,53 +1697,84 @@ function drawFogOfWarOverlay(
 ) {
   ctx.save();
 
-  // 1. Explored (Fog of War): Translucent dim shadow with soft gradient fades along visible edges
-  for (const entry of sortedTiles) {
-    const { tile, x, y } = entry;
-    const vis = getTileVisibility(visibility, tile.col, tile.row);
-    if (vis !== 'explored') continue;
+  // 1. Explored (Shrouded): Desaturated sepia/dimmed veil preserving terrain & city layouts while hiding enemy unit movements
+  const exploredTiles = sortedTiles.filter(
+    (entry) => getTileVisibility(visibility, entry.tile.col, entry.tile.row) === 'explored'
+  );
 
-    traceTiltedHexPath(ctx, x, y, HEX_RADIUS + 0.45);
-    ctx.fillStyle = 'rgba(6, 9, 15, 0.54)';
-    ctx.fill();
+  if (exploredTiles.length > 0) {
+    // 1a. Real-time desaturation pass over explored tiles
+    ctx.save();
+    ctx.globalCompositeOperation = 'saturation';
+    ctx.fillStyle = 'rgba(128, 128, 128, 0.72)';
+    for (const { x, y } of exploredTiles) {
+      traceTiltedHexPath(ctx, x, y, HEX_RADIUS + 0.45);
+      ctx.fill();
+    }
 
-    // Soft transition glow along borders shared with active Visible tiles
-    const verts = getTiltedHexVertices(x, y, HEX_RADIUS);
-    for (let e = 0; e < 6; e++) {
-      const nb = getEdgeNeighborTile(grid, tile.col, tile.row, e);
-      if (!nb || getTileVisibility(visibility, nb.col, nb.row) !== 'visible') continue;
-      const a = verts[e];
-      const b = verts[(e + 1) % 6];
-      const mx = (a.x + b.x) * 0.5;
-      const my = (a.y + b.y) * 0.5;
-      const dx = x - mx;
-      const dy = y - my;
-      const len = Math.hypot(dx, dy) || 1;
-      const nx = dx / len;
-      const ny = dy / len;
+    // 1b. Warm sepia tint pass over desaturated terrain & explored cities
+    ctx.globalCompositeOperation = 'color';
+    ctx.fillStyle = 'rgba(134, 104, 68, 0.34)';
+    for (const { x, y } of exploredTiles) {
+      traceTiltedHexPath(ctx, x, y, HEX_RADIUS + 0.45);
+      ctx.fill();
+    }
+    ctx.restore();
 
-      // Soft outward feathered veil spilling gently onto the visible edge
-      const softGrad = ctx.createLinearGradient(mx - nx * 9, my - ny * 9, mx + nx * 8, my + ny * 8);
-      softGrad.addColorStop(0, 'rgba(6, 9, 15, 0)');
-      softGrad.addColorStop(0.55, 'rgba(6, 9, 15, 0.24)');
-      softGrad.addColorStop(1, 'rgba(6, 9, 15, 0)');
-      ctx.strokeStyle = softGrad;
-      ctx.lineWidth = 14;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
+    // 1c. Dimmed parchment shadow & soft edge transition toward vibrant Visible tiles
+    for (const { tile, x, y } of exploredTiles) {
+      traceTiltedHexPath(ctx, x, y, HEX_RADIUS + 0.45);
+      ctx.fillStyle = 'rgba(15, 11, 8, 0.36)';
+      ctx.fill();
+
+      // Gently dim 2.5D castle spires or mountain peaks extending slightly above hex top
+      if (tile.terrain === 'city' || tile.terrain === 'mountain' || tile.wonderId) {
+        const tallShroud = ctx.createRadialGradient(x, y - 14, 4, x, y - 14, 30);
+        tallShroud.addColorStop(0, 'rgba(22, 17, 12, 0.42)');
+        tallShroud.addColorStop(1, 'rgba(22, 17, 12, 0)');
+        ctx.fillStyle = tallShroud;
+        ctx.beginPath();
+        ctx.ellipse(x, y - 14, 28, 22, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Soft warm transition along borders shared with active Visible tiles
+      const verts = getTiltedHexVertices(x, y, HEX_RADIUS);
+      for (let e = 0; e < 6; e++) {
+        const nb = getEdgeNeighborTile(grid, tile.col, tile.row, e);
+        if (!nb || getTileVisibility(visibility, nb.col, nb.row) !== 'visible') continue;
+        const a = verts[e];
+        const b = verts[(e + 1) % 6];
+        const mx = (a.x + b.x) * 0.5;
+        const my = (a.y + b.y) * 0.5;
+        const dx = x - mx;
+        const dy = y - my;
+        const len = Math.hypot(dx, dy) || 1;
+        const nx = dx / len;
+        const ny = dy / len;
+
+        const softGrad = ctx.createLinearGradient(mx - nx * 8, my - ny * 8, mx + nx * 8, my + ny * 8);
+        softGrad.addColorStop(0, 'rgba(18, 14, 10, 0)');
+        softGrad.addColorStop(0.55, 'rgba(18, 14, 10, 0.22)');
+        softGrad.addColorStop(1, 'rgba(18, 14, 10, 0)');
+        ctx.strokeStyle = softGrad;
+        ctx.lineWidth = 13;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
     }
   }
 
-  // 2. Unexplored Shroud: Opaque dark mist + soft feathered clouds spilling over explored/visible frontier edges
+  // 2. Unexplored Shroud: Stylized dark parchment & drifting layered clouds
   for (const entry of sortedTiles) {
     const { tile, x, y } = entry;
     const vis = getTileVisibility(visibility, tile.col, tile.row);
     if (vis !== 'unexplored') continue;
 
-    const verts = getTiltedHexVertices(x, y, HEX_RADIUS + 0.8);
+    const verts = getTiltedHexVertices(x, y, HEX_RADIUS + 0.85);
     ctx.beginPath();
     verts.forEach((v, idx) => {
       if (idx === 0) ctx.moveTo(v.x, v.y);
@@ -1587,23 +1782,51 @@ function drawFogOfWarOverlay(
     });
     ctx.closePath();
 
-    const driftX = Math.sin(timeMs * 0.00055 + tile.seed * 0.13) * 5;
-    const driftY = Math.cos(timeMs * 0.00045 + tile.seed * 0.09) * 3;
-    const mistGrad = ctx.createRadialGradient(
-      x + driftX,
-      y + driftY,
-      4,
+    const driftX = Math.sin(timeMs * 0.0005 + tile.seed * 0.13) * 5.5;
+    const driftY = Math.cos(timeMs * 0.0004 + tile.seed * 0.09) * 3.2;
+    const parchmentGrad = ctx.createRadialGradient(
+      x + driftX * 0.4,
+      y + driftY * 0.4,
+      3,
       x,
       y,
-      HEX_RADIUS * 1.08
+      HEX_RADIUS * 1.1
     );
-    mistGrad.addColorStop(0, 'rgba(13, 18, 28, 0.96)');
-    mistGrad.addColorStop(0.7, 'rgba(8, 11, 16, 0.98)');
-    mistGrad.addColorStop(1, 'rgba(6, 8, 12, 0.99)');
-    ctx.fillStyle = mistGrad;
+    parchmentGrad.addColorStop(0, 'rgba(29, 23, 17, 0.96)');
+    parchmentGrad.addColorStop(0.65, 'rgba(19, 15, 12, 0.98)');
+    parchmentGrad.addColorStop(1, 'rgba(12, 10, 8, 0.99)');
+    ctx.fillStyle = parchmentGrad;
     ctx.fill();
 
-    // Soft misty cloud plumes ONLY along edges bordering Explored or Visible terrain
+    // Stylized drifting cloud puffs across the dark parchment
+    const puffOffX = ((tile.seed * 17) % 14) - 7 + driftX;
+    const puffOffY = ((tile.seed * 11) % 8) - 4 + driftY;
+    const cloudPuff = ctx.createRadialGradient(
+      x + puffOffX,
+      y + puffOffY - 2,
+      2,
+      x + puffOffX,
+      y + puffOffY,
+      22
+    );
+    cloudPuff.addColorStop(0, 'rgba(68, 56, 42, 0.26)');
+    cloudPuff.addColorStop(0.55, 'rgba(42, 34, 26, 0.16)');
+    cloudPuff.addColorStop(1, 'rgba(18, 14, 10, 0)');
+    ctx.fillStyle = cloudPuff;
+    ctx.beginPath();
+    ctx.ellipse(x + puffOffX, y + puffOffY, 22, 12.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Faint cartographic contour line on dark parchment
+    if ((tile.col * 3 + tile.row * 5) % 4 === 0) {
+      ctx.strokeStyle = 'rgba(180, 146, 92, 0.075)';
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      ctx.arc(x, y, 9, 0.25, Math.PI * 1.25);
+      ctx.stroke();
+    }
+
+    // Soft rolling cloud plumes along frontier edges bordering Explored or Visible terrain
     for (let e = 0; e < 6; e++) {
       const nb = getEdgeNeighborTile(grid, tile.col, tile.row, e);
       if (!nb || getTileVisibility(visibility, nb.col, nb.row) === 'unexplored') continue;
@@ -1617,11 +1840,10 @@ function drawFogOfWarOverlay(
       const nx = outX / len;
       const ny = outY / len;
 
-      // Soft feathered mist edge gradient fading smoothly into revealed map
       const edgeGrad = ctx.createLinearGradient(mx - nx * 4, my - ny * 4, mx + nx * 16, my + ny * 16);
-      edgeGrad.addColorStop(0, 'rgba(8, 11, 16, 0.92)');
-      edgeGrad.addColorStop(0.45, 'rgba(11, 16, 25, 0.56)');
-      edgeGrad.addColorStop(1, 'rgba(11, 16, 25, 0)');
+      edgeGrad.addColorStop(0, 'rgba(16, 13, 10, 0.92)');
+      edgeGrad.addColorStop(0.45, 'rgba(28, 22, 17, 0.54)');
+      edgeGrad.addColorStop(1, 'rgba(28, 22, 17, 0)');
 
       ctx.strokeStyle = edgeGrad;
       ctx.lineWidth = 22;
@@ -1631,17 +1853,16 @@ function drawFogOfWarOverlay(
       ctx.lineTo(b.x, b.y);
       ctx.stroke();
 
-      // Atmospheric mist wisp ellipses along the frontier
       for (let w = 0; w < 2; w++) {
         const t = w === 0 ? 0.32 : 0.68;
-        const wx = a.x + (b.x - a.x) * t + Math.sin(timeMs * 0.0009 + tile.seed + w * 2) * 2.5;
-        const wy = a.y + (b.y - a.y) * t + Math.cos(timeMs * 0.0007 + tile.col + w) * 1.5;
-        const wisp = ctx.createRadialGradient(wx, wy, 2, wx, wy, 17);
-        wisp.addColorStop(0, 'rgba(16, 22, 33, 0.52)');
-        wisp.addColorStop(1, 'rgba(16, 22, 33, 0)');
+        const wx = a.x + (b.x - a.x) * t + Math.sin(timeMs * 0.0008 + tile.seed + w * 2) * 2.8;
+        const wy = a.y + (b.y - a.y) * t + Math.cos(timeMs * 0.00065 + tile.col + w) * 1.6;
+        const wisp = ctx.createRadialGradient(wx, wy, 2, wx, wy, 18);
+        wisp.addColorStop(0, 'rgba(48, 39, 30, 0.45)');
+        wisp.addColorStop(1, 'rgba(24, 19, 15, 0)');
         ctx.fillStyle = wisp;
         ctx.beginPath();
-        ctx.ellipse(wx, wy, 17, 11, 0, 0, Math.PI * 2);
+        ctx.ellipse(wx, wy, 18, 11.5, 0, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -2041,7 +2262,7 @@ function drawImpactFlash(ctx: CanvasRenderingContext2D, flash: ImpactFlash) {
   ctx.restore();
 }
 
-function drawCaravanRoads(
+function drawRoads(
   ctx: CanvasRenderingContext2D,
   grid: HexTile[][],
   sortedTiles: { tile: HexTile; x: number; y: number }[],
@@ -2727,11 +2948,15 @@ function drawWorldWonderLandmark(
     sanctGrad.addColorStop(0.55, '#d97706');
     sanctGrad.addColorStop(1, '#78350f');
     ctx.fillStyle = sanctGrad;
+    ctx.strokeStyle = '#090b0f';
+    ctx.lineWidth = 1.15;
     ctx.fillRect(-8.8, -22, 17.6, 20);
     ctx.strokeRect(-8.8, -22, 17.6, 20);
 
     // Rose window & arched royal gate
     ctx.fillStyle = '#c084fc';
+    ctx.strokeStyle = '#090b0f';
+    ctx.lineWidth = 1.15;
     ctx.beginPath();
     ctx.arc(0, -17.2, 2.5, 0, Math.PI * 2);
     ctx.fill();
@@ -2857,4 +3082,215 @@ function drawAbyssalRiftPortal(
 
   ctx.restore();
 }
+
+function drawResourceDeposit(
+  ctx: CanvasRenderingContext2D,
+  tile: HexTile,
+  resourceId: ResourceId,
+  x: number,
+  y: number,
+  timeMs: number
+) {
+  const def = RESOURCE_DEFS[resourceId];
+  const pulse = 0.72 + 0.28 * Math.sin(timeMs * 0.0038 + tile.seed * 0.17);
+  ctx.save();
+
+  // Subtle ambient deposit details on terrain when unimproved
+  if (!tile.improvement) {
+    ctx.save();
+    ctx.translate(x - 10, y + 4);
+    if (resourceId === 'iron') {
+      ctx.fillStyle = '#475569';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(-6, 3);
+      ctx.lineTo(-2, -4);
+      ctx.lineTo(5, -2);
+      ctx.lineTo(7, 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(-1, -2, 2.5, 2);
+    } else if (resourceId === 'mithril') {
+      ctx.fillStyle = `rgba(56, 189, 248, ${0.26 * pulse})`;
+      ctx.beginPath();
+      ctx.ellipse(0, 1, 9, 4.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#7dd3fc';
+      ctx.strokeStyle = '#0c4a6e';
+      ctx.lineWidth = 0.9;
+      for (const [cx, h] of [[-4, 7], [0, 10], [4, 6]] as const) {
+        ctx.beginPath();
+        ctx.moveTo(cx - 2, 2);
+        ctx.lineTo(cx, 2 - h);
+        ctx.lineTo(cx + 2, 2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    } else if (resourceId === 'warhorses') {
+      // Twin small grazing silhouette steeds
+      for (const [hx, hy] of [[-4, 1], [4, -1]] as const) {
+        ctx.fillStyle = '#78350f';
+        ctx.strokeStyle = '#1c1008';
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.ellipse(hx, hy, 4.2, 2.2, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(hx + 2.5, hy - 1);
+        ctx.lineTo(hx + 4.5, hy - 4.2);
+        ctx.lineTo(hx + 6, hy - 3);
+        ctx.lineTo(hx + 4, hy);
+        ctx.closePath();
+        ctx.fill();
+      }
+    } else if (resourceId === 'elven_wine') {
+      ctx.strokeStyle = '#4d2c19';
+      ctx.lineWidth = 1.3;
+      for (const vx of [-4, 3]) {
+        ctx.beginPath();
+        ctx.moveTo(vx, 3);
+        ctx.lineTo(vx, -5);
+        ctx.stroke();
+        ctx.fillStyle = '#15803d';
+        ctx.beginPath();
+        ctx.arc(vx, -5, 3.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#e11d48';
+        ctx.beginPath();
+        ctx.arc(vx - 1, -4, 1.1, 0, Math.PI * 2);
+        ctx.arc(vx + 1.2, -3.5, 1.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (resourceId === 'gemstones') {
+      ctx.fillStyle = '#10b981';
+      ctx.strokeStyle = '#064e3b';
+      ctx.lineWidth = 0.9;
+      for (const [gx, gy, s] of [[-4, 2, 3.2], [1, 0, 4.2], [5, 2, 2.8]] as const) {
+        ctx.beginPath();
+        ctx.moveTo(gx, gy - s);
+        ctx.lineTo(gx + s * 0.7, gy);
+        ctx.lineTo(gx, gy + s * 0.6);
+        ctx.lineTo(gx - s * 0.7, gy);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    } else if (resourceId === 'silk') {
+      ctx.fillStyle = `rgba(192, 132, 252, ${0.24 * pulse})`;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 9, 4.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#c084fc';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-6, -3);
+      ctx.quadraticCurveTo(0, -7, 6, -3);
+      ctx.moveTo(-5, 1);
+      ctx.quadraticCurveTo(0, -3, 5, 1);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Crisp Resource Medallion at lower-right of hex (always legible even beneath units)
+  const bx = x + 17;
+  const by = y + 9;
+  const isStrategic = def.category === 'strategic';
+
+  ctx.fillStyle = 'rgba(7, 10, 15, 0.92)';
+  ctx.strokeStyle = isStrategic ? '#94a3b8' : '#d4af37';
+  ctx.lineWidth = 1.35;
+  ctx.beginPath();
+  ctx.arc(bx, by, 7.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = hexToRgba(def.color, 0.24);
+  ctx.beginPath();
+  ctx.arc(bx, by, 5.6, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Vector icon inside medallion
+  ctx.translate(bx, by);
+  if (resourceId === 'iron') {
+    // Anvil / Iron ingot silhouette
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(-3.6, -2.5, 7.2, 2.2);
+    ctx.fillRect(-1.8, -0.3, 3.6, 2);
+    ctx.fillRect(-3.2, 1.5, 6.4, 1.5);
+  } else if (resourceId === 'mithril') {
+    // 4-point azure star crystal
+    ctx.fillStyle = '#bae6fd';
+    ctx.beginPath();
+    ctx.moveTo(0, -4.5);
+    ctx.lineTo(1.5, -1.5);
+    ctx.lineTo(4.5, 0);
+    ctx.lineTo(1.5, 1.5);
+    ctx.lineTo(0, 4.5);
+    ctx.lineTo(-1.5, 1.5);
+    ctx.lineTo(-4.5, 0);
+    ctx.lineTo(-1.5, -1.5);
+    ctx.closePath();
+    ctx.fill();
+  } else if (resourceId === 'warhorses') {
+    // Golden steed head silhouette
+    ctx.fillStyle = '#fbbf24';
+    ctx.beginPath();
+    ctx.moveTo(-2.8, 3.4);
+    ctx.lineTo(-2.2, -1.5);
+    ctx.lineTo(-0.2, -4);
+    ctx.lineTo(3.4, -1.6);
+    ctx.lineTo(2.4, 0.4);
+    ctx.lineTo(0.4, 0.2);
+    ctx.lineTo(1.4, 3.4);
+    ctx.closePath();
+    ctx.fill();
+  } else if (resourceId === 'elven_wine') {
+    // Crimson goblet
+    ctx.fillStyle = '#fb7185';
+    ctx.beginPath();
+    ctx.moveTo(-3.2, -3.5);
+    ctx.lineTo(3.2, -3.5);
+    ctx.lineTo(2.2, 0.2);
+    ctx.lineTo(-2.2, 0.2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillRect(-0.8, 0.2, 1.6, 2.4);
+    ctx.fillRect(-2.4, 2.4, 4.8, 1.2);
+  } else if (resourceId === 'gemstones') {
+    // Faceted emerald gem
+    ctx.fillStyle = '#34d399';
+    ctx.beginPath();
+    ctx.moveTo(-2.2, -3.4);
+    ctx.lineTo(2.2, -3.4);
+    ctx.lineTo(4.0, -0.6);
+    ctx.lineTo(0, 3.8);
+    ctx.lineTo(-4.0, -0.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#a7f3d0';
+    ctx.beginPath();
+    ctx.moveTo(-1.4, -2.8);
+    ctx.lineTo(0.8, -2.8);
+    ctx.lineTo(0, -0.6);
+    ctx.lineTo(-2.4, -0.6);
+    ctx.closePath();
+    ctx.fill();
+  } else if (resourceId === 'silk') {
+    // Violet silk spool / ribbon
+    ctx.fillStyle = '#d8b4fe';
+    ctx.fillRect(-3.2, -3.4, 6.4, 1.3);
+    ctx.fillRect(-3.2, 2.1, 6.4, 1.3);
+    ctx.fillStyle = '#a855f7';
+    ctx.fillRect(-2.2, -2.1, 4.4, 4.2);
+  }
+
+  ctx.restore();
+}
+
 

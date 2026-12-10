@@ -1,5 +1,10 @@
 import { computeDoctrineBonuses } from '../data/doctrines';
-import { FACTION_UNIQUE_UNITS, getResolvedTechNode } from '../data/techTreeData';
+import {
+  FACTION_UNIQUE_UNITS,
+  getResolvedTechNode,
+  getUnitProgressionTier,
+} from '../data/techTreeData';
+import { getUnitStrategicRequirement } from './citySystem';
 import {
   CityBuildingId,
   DoctrineId,
@@ -69,19 +74,25 @@ function makeUnit(era: Era, defaultSlot: UnitSlot, spec: UnitSpec): UnitBlueprin
     cost: Math.round(baseCost * (spec.costMod ?? defaultCostMod)),
     attackVisual: spec.attackVisual,
     silhouette: spec.silhouette,
+    unitTier: getUnitProgressionTier(era).tier,
     flying: spec.flying,
-    flankBonus: spec.flankBonus,
-    siegeBonus: spec.siegeBonus,
+    flankBonus: spec.flankBonus ?? (slot === 'cavalry' ? 1.35 : undefined),
+    siegeBonus: spec.siegeBonus ?? (slot === 'siege' ? 1.65 : undefined),
+    strategicResourceReq: getUnitStrategicRequirement(slot),
   };
 }
 
-function makeEraPair(era: Era, p: UnitSpec, s: UnitSpec): UnitBlueprint[] {
+function makeEraPair(era: Era, p: UnitSpec, s: UnitSpec, extra: UnitSpec[] = []): UnitBlueprint[] {
   const pSlot: UnitSlot = p.slot ?? (p.isRanged ? 'ranged' : 'melee');
   let sSlot: UnitSlot = s.slot ?? (s.isRanged ? 'ranged' : 'melee');
   if (sSlot === pSlot) {
     sSlot = pSlot === 'ranged' ? 'siege' : 'cavalry';
   }
-  return [makeUnit(era, pSlot, p), makeUnit(era, sSlot, s)];
+  return [
+    makeUnit(era, pSlot, p),
+    makeUnit(era, sSlot, s),
+    ...extra.map((ex) => makeUnit(era, ex.slot ?? (ex.isRanged ? 'ranged' : 'melee'), ex)),
+  ];
 }
 
 function makeEra1Roster(
@@ -108,6 +119,17 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     colorGlow: '#60a5fa',
     traitTitle: 'Imperial Treasury',
     traitDescription: '+15% Gold income from all cities.',
+    personality: {
+      archetype: 'diplomatic_trader',
+      title: 'Diplomatic Trader',
+      summary: 'Favors Caravans, Economic Hegemony, and strong trade treaties.',
+      aggression: 0.72,
+      expansion: 0.95,
+      scienceWeight: 1.0,
+      wonderWeight: 1.05,
+      tradeWeight: 1.45,
+      warmongerSensitivity: 1.25,
+    },
     units: {
       1: makeEra1Roster(
         {
@@ -160,6 +182,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
       2: makeEraPair(
         2,
         {
+          slot: 'ranged',
           name: 'Arquebusier',
           roleLabel: 'Line Musketeer',
           isRanged: true,
@@ -171,6 +194,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           silhouette: 'terran_musket',
         },
         {
+          slot: 'siege',
           name: 'Field Cannon',
           roleLabel: 'Siege Battery',
           isRanged: true,
@@ -181,11 +205,40 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           costMod: 1.2,
           attackVisual: 'cannon',
           silhouette: 'terran_cannon',
-        }
+        },
+        [
+          {
+            slot: 'melee',
+            name: 'Steel Halberdier',
+            roleLabel: 'Armored Pikeman',
+            isRanged: false,
+            range: 1,
+            move: 2,
+            hpMod: 1.15,
+            atkMod: 1.06,
+            defMod: 1.2,
+            attackVisual: 'sword',
+            silhouette: 'terran_sword',
+          },
+          {
+            slot: 'cavalry',
+            name: 'Imperial Cuirassier',
+            roleLabel: 'Steel Cavalry',
+            isRanged: false,
+            range: 1,
+            move: 4,
+            hpMod: 1.15,
+            atkMod: 1.14,
+            defMod: 1.08,
+            attackVisual: 'sword',
+            silhouette: 'terran_sword',
+          },
+        ]
       ),
       3: makeEraPair(
         3,
         {
+          slot: 'melee',
           name: 'Steam Tank',
           roleLabel: 'Armored Crawler',
           isRanged: false,
@@ -197,6 +250,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           silhouette: 'terran_steamtank',
         },
         {
+          slot: 'ranged',
           name: 'War Airship',
           roleLabel: 'Sky Dreadnought',
           isRanged: true,
@@ -207,11 +261,40 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           attackVisual: 'cannon',
           silhouette: 'terran_airship',
           flying: true,
-        }
+        },
+        [
+          {
+            slot: 'cavalry',
+            name: 'Clockwork Dragoon',
+            roleLabel: 'Shock Outrider',
+            isRanged: false,
+            range: 1,
+            move: 4,
+            hpMod: 1.18,
+            atkMod: 1.18,
+            defMod: 1.1,
+            attackVisual: 'bullet',
+            silhouette: 'terran_musket',
+          },
+          {
+            slot: 'siege',
+            name: 'Siege Howitzer',
+            roleLabel: 'Heavy Ordnance',
+            isRanged: true,
+            range: 3,
+            move: 2,
+            hpMod: 1.0,
+            atkMod: 1.3,
+            defMod: 0.9,
+            attackVisual: 'cannon',
+            silhouette: 'terran_cannon',
+          },
+        ]
       ),
       4: makeEraPair(
         4,
         {
+          slot: 'ranged',
           name: 'Main Battle Tank',
           roleLabel: 'Heavy Armor',
           isRanged: true,
@@ -224,6 +307,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           silhouette: 'terran_mbt',
         },
         {
+          slot: 'siege',
           name: 'Strike Fighter',
           roleLabel: 'Interceptor Wing',
           isRanged: true,
@@ -234,11 +318,40 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           attackVisual: 'bullet',
           silhouette: 'terran_jet',
           flying: true,
-        }
+        },
+        [
+          {
+            slot: 'melee',
+            name: 'Vanguard Exo-Guard',
+            roleLabel: 'Powered Infantry',
+            isRanged: false,
+            range: 1,
+            move: 3,
+            hpMod: 1.3,
+            atkMod: 1.18,
+            defMod: 1.35,
+            attackVisual: 'bullet',
+            silhouette: 'terran_mech',
+          },
+          {
+            slot: 'cavalry',
+            name: 'Recon Hover-Lance',
+            roleLabel: 'Armored Flanker',
+            isRanged: false,
+            range: 1,
+            move: 5,
+            hpMod: 1.22,
+            atkMod: 1.24,
+            defMod: 1.15,
+            attackVisual: 'bullet',
+            silhouette: 'terran_jet',
+          },
+        ]
       ),
       5: makeEraPair(
         5,
         {
+          slot: 'ranged',
           name: 'Cyber Mech',
           roleLabel: 'Assault Walker',
           isRanged: true,
@@ -251,6 +364,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           silhouette: 'terran_mech',
         },
         {
+          slot: 'siege',
           name: 'Railgun Titan',
           roleLabel: 'Orbital Artillery',
           isRanged: true,
@@ -261,7 +375,36 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           costMod: 1.3,
           attackVisual: 'laser',
           silhouette: 'terran_titan',
-        }
+        },
+        [
+          {
+            slot: 'melee',
+            name: 'Aegis Colossus',
+            roleLabel: 'Titan Vanguard',
+            isRanged: false,
+            range: 1,
+            move: 3,
+            hpMod: 1.5,
+            atkMod: 1.32,
+            defMod: 1.45,
+            attackVisual: 'laser',
+            silhouette: 'terran_mech',
+          },
+          {
+            slot: 'cavalry',
+            name: 'Valkyrie Interceptor',
+            roleLabel: 'Supersonic Striker',
+            isRanged: false,
+            range: 1,
+            move: 5,
+            hpMod: 1.28,
+            atkMod: 1.36,
+            defMod: 1.2,
+            attackVisual: 'laser',
+            silhouette: 'terran_jet',
+            flying: true,
+          },
+        ]
       ),
     },
   },
@@ -275,6 +418,17 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     colorGlow: '#34d399',
     traitTitle: 'Canopy Mastery',
     traitDescription: 'No Forest movement penalty; +20% Ranged attack.',
+    personality: {
+      archetype: 'arcane_researcher',
+      title: 'Arcane Researcher',
+      summary: 'Prioritizes Science techs, Academies, and Arcane Ascension.',
+      aggression: 0.68,
+      expansion: 0.88,
+      scienceWeight: 1.48,
+      wonderWeight: 1.12,
+      tradeWeight: 1.0,
+      warmongerSensitivity: 1.3,
+    },
     units: {
       1: makeEra1Roster(
         {
@@ -332,6 +486,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
       2: makeEraPair(
         2,
         {
+          slot: 'ranged',
           name: 'Arcane Mage',
           roleLabel: 'Weave Caster',
           isRanged: true,
@@ -343,6 +498,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           silhouette: 'sylvan_mage',
         },
         {
+          slot: 'melee',
           name: 'Runewood Golem',
           roleLabel: 'Living Sentinel',
           isRanged: false,
@@ -352,11 +508,40 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           defMod: 1.3,
           attackVisual: 'sword',
           silhouette: 'sylvan_golem',
-        }
+        },
+        [
+          {
+            slot: 'cavalry',
+            name: 'Gale Outrider',
+            roleLabel: 'Sylvan Lancer',
+            isRanged: false,
+            range: 1,
+            move: 4,
+            hpMod: 1.12,
+            atkMod: 1.14,
+            defMod: 1.02,
+            attackVisual: 'arcane',
+            silhouette: 'sylvan_spellblade',
+          },
+          {
+            slot: 'siege',
+            name: 'Elder Thorn-Caller',
+            roleLabel: 'Living Siege',
+            isRanged: true,
+            range: 3,
+            move: 2,
+            hpMod: 1.2,
+            atkMod: 1.2,
+            defMod: 1.05,
+            attackVisual: 'arcane',
+            silhouette: 'sylvan_treant',
+          },
+        ]
       ),
       3: makeEraPair(
         3,
         {
+          slot: 'melee',
           name: 'Spellblade Knight',
           roleLabel: 'Arcane Vanguard',
           isRanged: false,
@@ -368,6 +553,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           silhouette: 'sylvan_spellblade',
         },
         {
+          slot: 'ranged',
           name: 'Mana Prism',
           roleLabel: 'Resonance Spire',
           isRanged: true,
@@ -378,11 +564,41 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           attackVisual: 'laser',
           silhouette: 'sylvan_prism',
           flying: true,
-        }
+        },
+        [
+          {
+            slot: 'cavalry',
+            name: 'Moonbeam Pegasus',
+            roleLabel: 'Sky Flanker',
+            isRanged: false,
+            range: 1,
+            move: 5,
+            hpMod: 1.16,
+            atkMod: 1.2,
+            defMod: 1.06,
+            attackVisual: 'arcane',
+            silhouette: 'sylvan_spellblade',
+            flying: true,
+          },
+          {
+            slot: 'siege',
+            name: 'Astral Obelisk',
+            roleLabel: 'Arcane Bombard',
+            isRanged: true,
+            range: 3,
+            move: 2,
+            hpMod: 1.1,
+            atkMod: 1.28,
+            attackVisual: 'laser',
+            silhouette: 'sylvan_prism',
+            flying: true,
+          },
+        ]
       ),
       4: makeEraPair(
         4,
         {
+          slot: 'ranged',
           name: 'Starcaller Archmage',
           roleLabel: 'Astral Invoker',
           isRanged: true,
@@ -394,6 +610,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           silhouette: 'sylvan_archmage',
         },
         {
+          slot: 'siege',
           name: 'Solar Phoenix',
           roleLabel: 'Immortal Flame',
           isRanged: true,
@@ -404,11 +621,40 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           attackVisual: 'fire',
           silhouette: 'sylvan_phoenix',
           flying: true,
-        }
+        },
+        [
+          {
+            slot: 'melee',
+            name: 'Starwood Warden',
+            roleLabel: 'Mythic Sentinel',
+            isRanged: false,
+            range: 1,
+            move: 3,
+            hpMod: 1.4,
+            atkMod: 1.22,
+            defMod: 1.38,
+            attackVisual: 'arcane',
+            silhouette: 'sylvan_golem',
+          },
+          {
+            slot: 'cavalry',
+            name: 'Zephyr Valkyrie',
+            roleLabel: 'Astral Striker',
+            isRanged: false,
+            range: 1,
+            move: 5,
+            hpMod: 1.22,
+            atkMod: 1.26,
+            attackVisual: 'arcane',
+            silhouette: 'sylvan_phoenix',
+            flying: true,
+          },
+        ]
       ),
       5: makeEraPair(
         5,
         {
+          slot: 'ranged',
           name: 'Avatar of Light',
           roleLabel: 'Radiant Paragon',
           isRanged: true,
@@ -421,6 +667,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           flying: true,
         },
         {
+          slot: 'siege',
           name: 'Astral Citadel',
           roleLabel: 'Floating Sanctum',
           isRanged: true,
@@ -432,7 +679,36 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           attackVisual: 'arcane',
           silhouette: 'sylvan_citadel',
           flying: true,
-        }
+        },
+        [
+          {
+            slot: 'melee',
+            name: 'Eternal Sunblade',
+            roleLabel: 'Ascended Guard',
+            isRanged: false,
+            range: 1,
+            move: 3,
+            hpMod: 1.48,
+            atkMod: 1.34,
+            defMod: 1.42,
+            attackVisual: 'laser',
+            silhouette: 'sylvan_avatar',
+            flying: true,
+          },
+          {
+            slot: 'cavalry',
+            name: 'Celestial Stag',
+            roleLabel: 'Mythic Charger',
+            isRanged: false,
+            range: 1,
+            move: 5,
+            hpMod: 1.3,
+            atkMod: 1.36,
+            attackVisual: 'laser',
+            silhouette: 'sylvan_spellblade',
+            flying: true,
+          },
+        ]
       ),
     },
   },
@@ -446,6 +722,17 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     colorGlow: '#c084fc',
     traitTitle: 'Rapid Swarm',
     traitDescription: 'Units heal +15 HP at turn start and cost 20% less.',
+    personality: {
+      archetype: 'aggressive_expansionist',
+      title: 'Aggressive Expansionist',
+      summary: 'Expands rapidly with Settlers & cheap swarms; low tolerance for weak borders.',
+      aggression: 1.35,
+      expansion: 1.45,
+      scienceWeight: 0.78,
+      wonderWeight: 0.65,
+      tradeWeight: 0.72,
+      warmongerSensitivity: 0.35,
+    },
     units: {
       1: makeEra1Roster(
         {
@@ -502,6 +789,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
       2: makeEraPair(
         2,
         {
+          slot: 'melee',
           name: 'Bone Beetle',
           roleLabel: 'Chitin Juggernaut',
           isRanged: false,
@@ -513,6 +801,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           silhouette: 'hive_beetle',
         },
         {
+          slot: 'ranged',
           name: 'Winged Screecher',
           roleLabel: 'Aerial Hunter',
           isRanged: true,
@@ -523,11 +812,38 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           attackVisual: 'acid',
           silhouette: 'hive_screecher',
           flying: true,
-        }
+        },
+        [
+          {
+            slot: 'cavalry',
+            name: 'Raptor Locust',
+            roleLabel: 'Swarm Flanker',
+            isRanged: false,
+            range: 1,
+            move: 4,
+            hpMod: 1.1,
+            atkMod: 1.18,
+            attackVisual: 'acid',
+            silhouette: 'hive_ravager',
+          },
+          {
+            slot: 'siege',
+            name: 'Acid Bile-Hurler',
+            roleLabel: 'Bio-Siege',
+            isRanged: true,
+            range: 3,
+            move: 2,
+            hpMod: 1.05,
+            atkMod: 1.22,
+            attackVisual: 'acid',
+            silhouette: 'hive_mortar',
+          },
+        ]
       ),
       3: makeEraPair(
         3,
         {
+          slot: 'melee',
           name: 'Tunnel Wyrm',
           roleLabel: 'Subterranean Maw',
           isRanged: false,
@@ -539,6 +855,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           silhouette: 'hive_wyrm',
         },
         {
+          slot: 'siege',
           name: 'Spine Mortar',
           roleLabel: 'Living Artillery',
           isRanged: true,
@@ -548,11 +865,39 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           atkMod: 1.26,
           attackVisual: 'acid',
           silhouette: 'hive_mortar',
-        }
+        },
+        [
+          {
+            slot: 'ranged',
+            name: 'Venom Shrieker',
+            roleLabel: 'Sky Spitter',
+            isRanged: true,
+            range: 2,
+            move: 4,
+            hpMod: 1.0,
+            atkMod: 1.22,
+            attackVisual: 'acid',
+            silhouette: 'hive_screecher',
+            flying: true,
+          },
+          {
+            slot: 'cavalry',
+            name: 'Dune Burrower',
+            roleLabel: 'Ambush Striker',
+            isRanged: false,
+            range: 1,
+            move: 5,
+            hpMod: 1.18,
+            atkMod: 1.24,
+            attackVisual: 'acid',
+            silhouette: 'hive_wyrm',
+          },
+        ]
       ),
       4: makeEraPair(
         4,
         {
+          slot: 'melee',
           name: 'Bio-Kaiju',
           roleLabel: 'Apex Behemoth',
           isRanged: false,
@@ -565,6 +910,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           silhouette: 'hive_kaiju',
         },
         {
+          slot: 'siege',
           name: 'Plague Sporebeast',
           roleLabel: 'Blight Bombardier',
           isRanged: true,
@@ -574,11 +920,38 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           atkMod: 1.28,
           attackVisual: 'acid',
           silhouette: 'hive_sporebeast',
-        }
+        },
+        [
+          {
+            slot: 'ranged',
+            name: 'Miasma Leviathan',
+            roleLabel: 'Acid Bombard',
+            isRanged: true,
+            range: 3,
+            move: 3,
+            hpMod: 1.18,
+            atkMod: 1.3,
+            attackVisual: 'acid',
+            silhouette: 'hive_spitter',
+          },
+          {
+            slot: 'cavalry',
+            name: 'Apex Ripper',
+            roleLabel: 'Swarm Interceptor',
+            isRanged: false,
+            range: 1,
+            move: 5,
+            hpMod: 1.25,
+            atkMod: 1.32,
+            attackVisual: 'acid',
+            silhouette: 'hive_beetle',
+          },
+        ]
       ),
       5: makeEraPair(
         5,
         {
+          slot: 'melee',
           name: 'World Leviathan',
           roleLabel: 'Colossus Organism',
           isRanged: false,
@@ -591,6 +964,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           silhouette: 'hive_leviathan',
         },
         {
+          slot: 'ranged',
           name: 'Brood Queen',
           roleLabel: 'Hive Sovereign',
           isRanged: true,
@@ -601,7 +975,34 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           attackVisual: 'acid',
           silhouette: 'hive_queen',
           flying: true,
-        }
+        },
+        [
+          {
+            slot: 'cavalry',
+            name: 'Abyssal Swarmwing',
+            roleLabel: 'Mythic Flanker',
+            isRanged: false,
+            range: 1,
+            move: 5,
+            hpMod: 1.35,
+            atkMod: 1.4,
+            attackVisual: 'acid',
+            silhouette: 'hive_screecher',
+            flying: true,
+          },
+          {
+            slot: 'siege',
+            name: 'Omega Spore Titan',
+            roleLabel: 'Cataclysm Artillery',
+            isRanged: true,
+            range: 4,
+            move: 2,
+            hpMod: 1.25,
+            atkMod: 1.46,
+            attackVisual: 'acid',
+            silhouette: 'hive_sporebeast',
+          },
+        ]
       ),
     },
   },
@@ -615,6 +1016,17 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     colorGlow: '#fbbf24',
     traitTitle: 'Mountain Bastion',
     traitDescription: '+25% Defense; traverse Mountains without penalty.',
+    personality: {
+      archetype: 'wonder_builder',
+      title: 'Wonder Builder',
+      summary: 'Prized World Wonders, fortified mountain holds, and defensive coalitions.',
+      aggression: 0.7,
+      expansion: 0.9,
+      scienceWeight: 1.05,
+      wonderWeight: 1.55,
+      tradeWeight: 1.15,
+      warmongerSensitivity: 1.15,
+    },
     units: {
       1: makeEra1Roster(
         {
@@ -671,6 +1083,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
       2: makeEraPair(
         2,
         {
+          slot: 'melee',
           name: 'Rune-Plate Warrior',
           roleLabel: 'Runic Infantry',
           isRanged: false,
@@ -683,6 +1096,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           silhouette: 'dwarf_runeplate',
         },
         {
+          slot: 'siege',
           name: 'Steam Mortar',
           roleLabel: 'Siege Crew',
           isRanged: true,
@@ -692,11 +1106,40 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           atkMod: 1.24,
           attackVisual: 'cannon',
           silhouette: 'dwarf_mortar',
-        }
+        },
+        [
+          {
+            slot: 'ranged',
+            name: 'Runelock Rifleman',
+            roleLabel: 'Rune Marksman',
+            isRanged: true,
+            range: 2,
+            move: 2,
+            hpMod: 1.02,
+            atkMod: 1.12,
+            defMod: 1.1,
+            attackVisual: 'bullet',
+            silhouette: 'dwarf_axethrower',
+          },
+          {
+            slot: 'cavalry',
+            name: 'Ironclad Ram-Rider',
+            roleLabel: 'Armored Flanker',
+            isRanged: false,
+            range: 1,
+            move: 4,
+            hpMod: 1.22,
+            atkMod: 1.12,
+            defMod: 1.25,
+            attackVisual: 'sword',
+            silhouette: 'dwarf_runeplate',
+          },
+        ]
       ),
       3: makeEraPair(
         3,
         {
+          slot: 'melee',
           name: 'Subterranean Drill Tank',
           roleLabel: 'Siege Breacher',
           isRanged: false,
@@ -709,6 +1152,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           silhouette: 'dwarf_drill',
         },
         {
+          slot: 'siege',
           name: 'Rail Cannon',
           roleLabel: 'Runic Battery',
           isRanged: true,
@@ -718,11 +1162,40 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           atkMod: 1.32,
           attackVisual: 'cannon',
           silhouette: 'dwarf_rail',
-        }
+        },
+        [
+          {
+            slot: 'ranged',
+            name: 'Forge Flamer Crew',
+            roleLabel: 'Heavy Ranged',
+            isRanged: true,
+            range: 2,
+            move: 2,
+            hpMod: 1.08,
+            atkMod: 1.2,
+            defMod: 1.2,
+            attackVisual: 'fire',
+            silhouette: 'dwarf_thermal',
+          },
+          {
+            slot: 'cavalry',
+            name: 'Steam Gyro-Cavalry',
+            roleLabel: 'Armored Skirmisher',
+            isRanged: false,
+            range: 1,
+            move: 4,
+            hpMod: 1.24,
+            atkMod: 1.2,
+            defMod: 1.28,
+            attackVisual: 'cannon',
+            silhouette: 'dwarf_drill',
+          },
+        ]
       ),
       4: makeEraPair(
         4,
         {
+          slot: 'melee',
           name: 'Mithril Golem',
           roleLabel: 'Rune Automaton',
           isRanged: false,
@@ -735,6 +1208,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           silhouette: 'dwarf_golem',
         },
         {
+          slot: 'siege',
           name: 'Thermal Siege Cannon',
           roleLabel: 'Magma Artillery',
           isRanged: true,
@@ -744,11 +1218,40 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           atkMod: 1.38,
           attackVisual: 'fire',
           silhouette: 'dwarf_thermal',
-        }
+        },
+        [
+          {
+            slot: 'ranged',
+            name: 'Runic Tesla Gunner',
+            roleLabel: 'Arc Marksman',
+            isRanged: true,
+            range: 2,
+            move: 2,
+            hpMod: 1.15,
+            atkMod: 1.28,
+            defMod: 1.25,
+            attackVisual: 'laser',
+            silhouette: 'dwarf_rail',
+          },
+          {
+            slot: 'cavalry',
+            name: 'Mithril Tread-Strider',
+            roleLabel: 'Heavy Flanker',
+            isRanged: false,
+            range: 1,
+            move: 4,
+            hpMod: 1.32,
+            atkMod: 1.26,
+            defMod: 1.35,
+            attackVisual: 'cannon',
+            silhouette: 'dwarf_drill',
+          },
+        ]
       ),
       5: makeEraPair(
         5,
         {
+          slot: 'ranged',
           name: 'Walking Bastion',
           roleLabel: 'Mobile Fortress',
           isRanged: true,
@@ -761,6 +1264,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           silhouette: 'dwarf_bastion',
         },
         {
+          slot: 'siege',
           name: 'Atom-Rune Artillery',
           roleLabel: 'Doomsday Engine',
           isRanged: true,
@@ -771,7 +1275,35 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           costMod: 1.3,
           attackVisual: 'laser',
           silhouette: 'dwarf_atom',
-        }
+        },
+        [
+          {
+            slot: 'melee',
+            name: 'Titan Runeguard',
+            roleLabel: 'Colossus Phalanx',
+            isRanged: false,
+            range: 1,
+            move: 3,
+            hpMod: 1.62,
+            defMod: 1.65,
+            atkMod: 1.34,
+            attackVisual: 'sword',
+            silhouette: 'dwarf_golem',
+          },
+          {
+            slot: 'cavalry',
+            name: 'Thunder Forge Charger',
+            roleLabel: 'Industrial Flanker',
+            isRanged: false,
+            range: 1,
+            move: 4,
+            hpMod: 1.4,
+            atkMod: 1.35,
+            defMod: 1.42,
+            attackVisual: 'laser',
+            silhouette: 'dwarf_rail',
+          },
+        ]
       ),
     },
   },
@@ -785,6 +1317,17 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     colorGlow: '#2dd4bf',
     traitTitle: 'Soul Harvest',
     traitDescription: 'Killing an enemy unit raises an Undead Minion on that hex.',
+    personality: {
+      archetype: 'arcane_opportunist',
+      title: 'Arcane Opportunist',
+      summary: 'Balances dark scholarship with opportunistic strikes on weakened foes.',
+      aggression: 1.08,
+      expansion: 0.96,
+      scienceWeight: 1.32,
+      wonderWeight: 0.9,
+      tradeWeight: 0.88,
+      warmongerSensitivity: 0.65,
+    },
     units: {
       1: makeEra1Roster(
         {
@@ -842,6 +1385,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
       2: makeEraPair(
         2,
         {
+          slot: 'ranged',
           name: 'Wailing Banshee',
           roleLabel: 'Spectral Caster',
           isRanged: true,
@@ -854,20 +1398,49 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           flying: true,
         },
         {
+          slot: 'cavalry',
           name: 'Death Rider',
           roleLabel: 'Dread Cavalry',
           isRanged: false,
           range: 1,
-          move: 3,
+          move: 4,
           hpMod: 1.18,
           atkMod: 1.18,
           attackVisual: 'sword',
           silhouette: 'necro_rider',
-        }
+        },
+        [
+          {
+            slot: 'melee',
+            name: 'Armored Ghoul',
+            roleLabel: 'Crypt Guard',
+            isRanged: false,
+            range: 1,
+            move: 2,
+            hpMod: 1.18,
+            atkMod: 1.08,
+            defMod: 1.16,
+            attackVisual: 'sword',
+            silhouette: 'necro_ghoul',
+          },
+          {
+            slot: 'siege',
+            name: 'Blight Catapult',
+            roleLabel: 'Necrotic Siege',
+            isRanged: true,
+            range: 3,
+            move: 2,
+            hpMod: 1.0,
+            atkMod: 1.22,
+            attackVisual: 'necrotic',
+            silhouette: 'necro_hearse',
+          },
+        ]
       ),
       3: makeEraPair(
         3,
         {
+          slot: 'melee',
           name: 'Flesh Abomination',
           roleLabel: 'Stitched Titan',
           isRanged: false,
@@ -880,6 +1453,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           silhouette: 'necro_abom',
         },
         {
+          slot: 'siege',
           name: 'Plague Hearse',
           roleLabel: 'Soul Wagon',
           isRanged: true,
@@ -889,11 +1463,39 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           atkMod: 1.24,
           attackVisual: 'necrotic',
           silhouette: 'necro_hearse',
-        }
+        },
+        [
+          {
+            slot: 'ranged',
+            name: 'Soul Reaver',
+            roleLabel: 'Necro Arcanist',
+            isRanged: true,
+            range: 2,
+            move: 3,
+            hpMod: 0.96,
+            atkMod: 1.22,
+            attackVisual: 'necrotic',
+            silhouette: 'necro_banshee',
+            flying: true,
+          },
+          {
+            slot: 'cavalry',
+            name: 'Phantom Charger',
+            roleLabel: 'Spectral Cavalry',
+            isRanged: false,
+            range: 1,
+            move: 4,
+            hpMod: 1.22,
+            atkMod: 1.22,
+            attackVisual: 'necrotic',
+            silhouette: 'necro_rider',
+          },
+        ]
       ),
       4: makeEraPair(
         4,
         {
+          slot: 'ranged',
           name: 'Bone Dragon',
           roleLabel: 'Undead Wyrm',
           isRanged: true,
@@ -906,6 +1508,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           flying: true,
         },
         {
+          slot: 'melee',
           name: 'Dread Death Knight',
           roleLabel: 'Grave Champion',
           isRanged: false,
@@ -916,11 +1519,38 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           defMod: 1.35,
           attackVisual: 'necrotic',
           silhouette: 'necro_knight',
-        }
+        },
+        [
+          {
+            slot: 'cavalry',
+            name: 'Abyssal Nightmare',
+            roleLabel: 'Dread Lancer',
+            isRanged: false,
+            range: 1,
+            move: 5,
+            hpMod: 1.26,
+            atkMod: 1.3,
+            attackVisual: 'necrotic',
+            silhouette: 'necro_knight',
+          },
+          {
+            slot: 'siege',
+            name: 'Crypt Colossus',
+            roleLabel: 'Bone Artillery',
+            isRanged: true,
+            range: 3,
+            move: 2,
+            hpMod: 1.15,
+            atkMod: 1.36,
+            attackVisual: 'necrotic',
+            silhouette: 'necro_citadel',
+          },
+        ]
       ),
       5: makeEraPair(
         5,
         {
+          slot: 'siege',
           name: 'Soul Citadel',
           roleLabel: 'Floating Ossuary',
           isRanged: true,
@@ -933,6 +1563,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           flying: true,
         },
         {
+          slot: 'ranged',
           name: 'Lich Sovereign',
           roleLabel: 'Arch-Necromancer',
           isRanged: true,
@@ -943,7 +1574,35 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           attackVisual: 'necrotic',
           silhouette: 'necro_lich',
           flying: true,
-        }
+        },
+        [
+          {
+            slot: 'melee',
+            name: 'Ebon Revenant',
+            roleLabel: 'Immortal Guard',
+            isRanged: false,
+            range: 1,
+            move: 3,
+            hpMod: 1.45,
+            atkMod: 1.38,
+            defMod: 1.4,
+            attackVisual: 'necrotic',
+            silhouette: 'necro_knight',
+          },
+          {
+            slot: 'cavalry',
+            name: 'Frost Wyrm Rider',
+            roleLabel: 'Mythic Flanker',
+            isRanged: false,
+            range: 1,
+            move: 5,
+            hpMod: 1.34,
+            atkMod: 1.4,
+            attackVisual: 'necrotic',
+            silhouette: 'necro_dragon',
+            flying: true,
+          },
+        ]
       ),
     },
   },
@@ -957,6 +1616,17 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     colorGlow: '#f87171',
     traitTitle: 'Apex Bloodline',
     traitDescription: 'Units cost +40% Gold, gain +50% HP/Attack, ignore terrain Era 3+.',
+    personality: {
+      archetype: 'aggressive_conqueror',
+      title: 'Aggressive Conqueror',
+      summary: 'Trains elite warhosts and relentlessly seeks Domination Victory.',
+      aggression: 1.45,
+      expansion: 1.1,
+      scienceWeight: 0.9,
+      wonderWeight: 0.8,
+      tradeWeight: 0.68,
+      warmongerSensitivity: 0.3,
+    },
     units: {
       1: makeEra1Roster(
         {
@@ -1013,17 +1683,19 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
       2: makeEraPair(
         2,
         {
+          slot: 'cavalry',
           name: 'Drake Knight',
           roleLabel: 'Lance Rider',
           isRanged: false,
           range: 1,
-          move: 3,
+          move: 4,
           hpMod: 1.22,
           atkMod: 1.18,
           attackVisual: 'sword',
           silhouette: 'drake_knight',
         },
         {
+          slot: 'ranged',
           name: 'Flame Pyromancer',
           roleLabel: 'Cinder Evoker',
           isRanged: true,
@@ -1033,11 +1705,40 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           atkMod: 1.24,
           attackVisual: 'fire',
           silhouette: 'drake_pyro',
-        }
+        },
+        [
+          {
+            slot: 'melee',
+            name: 'Cinder Halberdier',
+            roleLabel: 'Scaled Infantry',
+            isRanged: false,
+            range: 1,
+            move: 2,
+            hpMod: 1.22,
+            atkMod: 1.12,
+            defMod: 1.2,
+            attackVisual: 'sword',
+            silhouette: 'drake_vanguard',
+          },
+          {
+            slot: 'siege',
+            name: 'Young Flame Wyvern',
+            roleLabel: 'Siege Drake',
+            isRanged: true,
+            range: 3,
+            move: 2,
+            hpMod: 1.12,
+            atkMod: 1.24,
+            attackVisual: 'fire',
+            silhouette: 'drake_wyvern',
+            flying: true,
+          },
+        ]
       ),
       3: makeEraPair(
         3,
         {
+          slot: 'ranged',
           name: 'Adult Fire Dragon',
           roleLabel: 'Sky Tyrant',
           isRanged: true,
@@ -1050,6 +1751,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           flying: true,
         },
         {
+          slot: 'melee',
           name: 'Golden Scale Guard',
           roleLabel: 'Royal Sentinel',
           isRanged: false,
@@ -1060,11 +1762,40 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           atkMod: 1.2,
           attackVisual: 'sword',
           silhouette: 'drake_guard',
-        }
+        },
+        [
+          {
+            slot: 'cavalry',
+            name: 'Sky Wyvern Lancer',
+            roleLabel: 'Aerial Flanker',
+            isRanged: false,
+            range: 1,
+            move: 5,
+            hpMod: 1.26,
+            atkMod: 1.24,
+            attackVisual: 'fire',
+            silhouette: 'drake_wyvern',
+            flying: true,
+          },
+          {
+            slot: 'siege',
+            name: 'Magma Bombard Drake',
+            roleLabel: 'Siege Wyrm',
+            isRanged: true,
+            range: 3,
+            move: 3,
+            hpMod: 1.24,
+            atkMod: 1.32,
+            attackVisual: 'fire',
+            silhouette: 'drake_fire',
+            flying: true,
+          },
+        ]
       ),
       4: makeEraPair(
         4,
         {
+          slot: 'ranged',
           name: 'Elder Storm Wyrm',
           roleLabel: 'Tempest Sovereign',
           isRanged: true,
@@ -1077,25 +1808,55 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           flying: true,
         },
         {
+          slot: 'siege',
           name: 'Cataclysm Drake',
           roleLabel: 'Siege Dragon',
           isRanged: true,
-          range: 2,
+          range: 3,
           move: 3,
           hpMod: 1.45,
           atkMod: 1.38,
           attackVisual: 'fire',
           silhouette: 'drake_cataclysm',
           flying: true,
-        }
+        },
+        [
+          {
+            slot: 'melee',
+            name: 'Obsidian Dragonkin',
+            roleLabel: 'Mythic Vanguard',
+            isRanged: false,
+            range: 1,
+            move: 3,
+            hpMod: 1.44,
+            atkMod: 1.3,
+            defMod: 1.42,
+            attackVisual: 'fire',
+            silhouette: 'drake_guard',
+          },
+          {
+            slot: 'cavalry',
+            name: 'Stormwing Striker',
+            roleLabel: 'Tempest Flanker',
+            isRanged: false,
+            range: 1,
+            move: 5,
+            hpMod: 1.32,
+            atkMod: 1.34,
+            attackVisual: 'laser',
+            silhouette: 'drake_storm',
+            flying: true,
+          },
+        ]
       ),
       5: makeEraPair(
         5,
         {
+          slot: 'siege',
           name: 'World-Eater Dragon',
           roleLabel: 'Apex Calamity',
           isRanged: true,
-          range: 3,
+          range: 4,
           move: 4,
           hpMod: 1.55,
           atkMod: 1.48,
@@ -1104,17 +1865,46 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
           flying: true,
         },
         {
+          slot: 'ranged',
           name: 'Primordial Avatar',
           roleLabel: 'God-Flame Incarnate',
           isRanged: true,
-          range: 4,
+          range: 3,
           move: 4,
           hpMod: 1.4,
           atkMod: 1.52,
           attackVisual: 'fire',
           silhouette: 'drake_avatar',
           flying: true,
-        }
+        },
+        [
+          {
+            slot: 'melee',
+            name: 'Sunfire Dragonlord',
+            roleLabel: 'Apex Vanguard',
+            isRanged: false,
+            range: 1,
+            move: 3,
+            hpMod: 1.55,
+            atkMod: 1.42,
+            defMod: 1.5,
+            attackVisual: 'fire',
+            silhouette: 'drake_guard',
+          },
+          {
+            slot: 'cavalry',
+            name: 'Solar Comet Wyrm',
+            roleLabel: 'Astral Charger',
+            isRanged: false,
+            range: 1,
+            move: 5,
+            hpMod: 1.42,
+            atkMod: 1.44,
+            attackVisual: 'fire',
+            silhouette: 'drake_worldeater',
+            flying: true,
+          },
+        ]
       ),
     },
   },
@@ -1302,6 +2092,7 @@ function applyFactionPassiveModifiers(
     range,
     move,
     cost,
+    strategicResourceReq: raw.strategicResourceReq ?? getUnitStrategicRequirement(raw.slot),
   };
 }
 

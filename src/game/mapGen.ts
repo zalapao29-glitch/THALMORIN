@@ -1,4 +1,4 @@
-import { CityData, FactionId, HexTile, TerrainType } from './types';
+import { CityData, FactionId, HexTile, ResourceId, TerrainType } from './types';
 import { getNeighbors, GRID_COLS, GRID_ROWS, hexDistance, hexKey } from './hexMath';
 
 const SEED_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -428,6 +428,109 @@ export function generateBattleMap(
     grid[cand.row][cand.col].hasRuin = true;
     placedRuins.push({ col: cand.col, row: cand.row });
   }
+
+  // Scatter Strategic & Luxury Resources across the map
+  const placedResourceCoords: { col: number; row: number; resource: ResourceId }[] = [];
+  const canPlaceResource = (t: HexTile, minOtherResourceDist: number): boolean => {
+    if (t.terrain === 'water' || t.terrain === 'city') return false;
+    if (t.hasRuin || t.rogueCamp || t.resource) return false;
+    if (spawnCoords.has(hexKey(t.col, t.row))) return false;
+    if (
+      placedResourceCoords.some(
+        (p) => hexDistance({ col: p.col, row: p.row }, { col: t.col, row: t.row }) < minOtherResourceDist
+      )
+    ) {
+      return false;
+    }
+    return true;
+  };
+
+  const placeNearSpawn = (
+    sp: StartingSpawn,
+    resource: ResourceId,
+    preferredTerrains: TerrainType[],
+    minDist: number,
+    maxDist: number
+  ): boolean => {
+    const candidates: HexTile[] = [];
+    for (let row = 0; row < GRID_ROWS; row++) {
+      for (let col = 0; col < GRID_COLS; col++) {
+        const d = hexDistance({ col, row }, sp);
+        if (d < minDist || d > maxDist) continue;
+        const tile = grid[row][col];
+        if (!preferredTerrains.includes(tile.terrain)) continue;
+        if (!canPlaceResource(tile, 2)) continue;
+        candidates.push(tile);
+      }
+    }
+    if (candidates.length === 0) return false;
+    candidates.sort((a, b) => {
+      const da = hexDistance(a, sp);
+      const db = hexDistance(b, sp);
+      if (da !== db) return da - db;
+      return rand() - 0.5;
+    });
+    const picked = candidates[0];
+    picked.resource = resource;
+    placedResourceCoords.push({ col: picked.col, row: picked.row, resource });
+    return true;
+  };
+
+  // Guarantee each starting region has Warhorses, Iron, and a Luxury within reach (dist 1..4)
+  const luxuryCycle: ResourceId[] = ['elven_wine', 'gemstones', 'silk'];
+  startingSpawns.forEach((sp, idx) => {
+    placeNearSpawn(sp, 'warhorses', ['plains'], 1, 3) ||
+      placeNearSpawn(sp, 'warhorses', ['plains', 'forest'], 1, 4);
+    placeNearSpawn(sp, 'iron', ['mountain', 'plains'], 1, 4);
+    const lux = luxuryCycle[idx % luxuryCycle.length];
+    const luxTerrains: TerrainType[] =
+      lux === 'elven_wine'
+        ? ['plains', 'forest']
+        : lux === 'gemstones'
+        ? ['mountain', 'plains']
+        : ['forest', 'marsh', 'plains'];
+    placeNearSpawn(sp, lux, luxTerrains, 2, 4);
+  });
+
+  // Scatter remaining Strategic (Mithril, Iron, Warhorses) & Luxury deposits across the realm
+  const scatterResource = (
+    resource: ResourceId,
+    allowedTerrains: TerrainType[],
+    targetTotal: number,
+    minSpawnDist: number,
+    minResSpacing: number
+  ) => {
+    let existing = placedResourceCoords.filter((p) => p.resource === resource).length;
+    const pool: { tile: HexTile; weight: number }[] = [];
+    for (let row = 0; row < GRID_ROWS; row++) {
+      for (let col = 0; col < GRID_COLS; col++) {
+        const tile = grid[row][col];
+        if (!allowedTerrains.includes(tile.terrain)) continue;
+        if (tile.hasRuin || tile.rogueCamp || tile.resource) continue;
+        if (spawnCoords.has(hexKey(col, row))) continue;
+        const dSpawn = Math.min(...startingSpawns.map((sp) => hexDistance({ col, row }, sp)));
+        if (dSpawn < minSpawnDist) continue;
+        pool.push({ tile, weight: rand() });
+      }
+    }
+    pool.sort((a, b) => a.weight - b.weight);
+    for (const item of pool) {
+      if (existing >= targetTotal) break;
+      if (!canPlaceResource(item.tile, minResSpacing)) continue;
+      item.tile.resource = resource;
+      placedResourceCoords.push({ col: item.tile.col, row: item.tile.row, resource });
+      existing += 1;
+    }
+  };
+
+  scatterResource('mithril', ['mountain'], 4, 3, 3);
+  // Fallback if map generated fewer than 3 unclaimed mountain hexes
+  scatterResource('mithril', ['mountain', 'plains'], 3, 3, 3);
+  scatterResource('iron', ['mountain', 'plains'], 6, 2, 2);
+  scatterResource('warhorses', ['plains'], 6, 2, 2);
+  scatterResource('elven_wine', ['plains', 'forest'], 4, 2, 2);
+  scatterResource('gemstones', ['mountain', 'plains'], 4, 2, 2);
+  scatterResource('silk', ['forest', 'marsh'], 4, 2, 2);
 
   return { seedCode, grid, cities, startingSpawns };
 }

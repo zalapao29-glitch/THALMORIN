@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronUp, Flame, Landmark, MapPin, Shield, Sparkles, Swords, X } from 'lucide-react';
-import { BottomPanel } from './components/BottomPanel';
+import { BottomPanel, SmartTurnAction } from './components/BottomPanel';
+import { CityViewModal } from './components/CityViewModal';
 import { DiplomacyModal } from './components/DiplomacyModal';
 import { DoctrineModal } from './components/DoctrineModal';
 import { FactionSelect } from './components/FactionSelect';
@@ -15,22 +16,31 @@ import { WondersModal } from './components/WondersModal';
 import { getDifficultyConfig } from './data/difficulty';
 import { DOCTRINES } from './data/doctrines';
 import { CITY_BUILDINGS } from './data/techTreeData';
+import { WORLD_WONDERS } from './data/wonders';
 import { AiEvent, executeAiFactionTurn, executeRogueBanditsTurn, RogueEvent } from './game/ai';
 import { soundEngine } from './game/audio';
 import { CameraState, renderGameCanvas } from './game/canvasRenderer';
 import {
+  calculateCombatPreview,
+  CombatPreview,
+  getUnitBlueprintForUnit,
+  plunderTraderOnHex,
+  resolveUnitAttack,
+} from './game/combatSystem';
+import {
   applyUnitPromotion,
+  ASCENSION_GOLD_COST,
   buildBridgeOnHex,
   buildRoadWithBuilder,
   buildTileImprovement,
-  calculateCombatPreview,
+  buyTileForCity,
   canBuilderBuildRoad,
+  canCityBuildWonder,
   cancelTradeRoute,
   canSettlerFoundCity,
   checkAndTriggerAbyssalCrisis,
   checkAndTriggerAncientRuin,
   clearRogueCampIfPresent,
-  CombatPreview,
   commitBorderTrespass,
   constructCityBuilding,
   createInitialWorld,
@@ -39,43 +49,47 @@ import {
   endFactionTurn,
   establishTradeRoute,
   foundCityWithSettler,
+  getAvailableTechIds,
   getBridgeableWaterHexes,
   getBuilderTileImprovementStatus,
   getCityBuildingOrCivilianCost,
   getCityDefenseUpgradeCost,
   getCityGoldUpgradeCost,
   getCityUnitCost,
+  getFactionHappinessSummary,
   getFactionIncome,
+  getFactionResourceSummary,
   getFactionScoreBreakdown,
   getOriginCityForTrader,
   getPlayerVisibility,
   getRelation,
   getSpawnBroodlingHexes,
-  getUnitBlueprintForUnit,
+  getUnlockedBuildings,
   greetInPeace,
   nextId,
   offerPeaceTreaty,
-  plunderTraderOnHex,
   pruneDeadAndCheckVictory,
   recomputeFactionVisibility,
-  resolveUnitAttack,
+  resetCityCitizenLocks,
   rushTechWithGold,
   selectFactionDoctrine,
   setActiveTech,
+  setCityFocus,
   spawnBroodlingOnHex,
   startAscensionMonument,
   startFactionTurn,
   startWonderConstruction,
   syncAllDiscoveries,
   syncIdCounterFromWorld,
+  toggleCityCitizenLock,
   toggleOpenBordersBetween,
   WorldState,
 } from './game/engine';
-import { ERA_ROMAN, FACTIONS, getEffectiveBlueprint } from './game/factions';
+import { computeTechBonuses, ERA_ROMAN, FACTIONS, getEffectiveBlueprint } from './game/factions';
 import {
   areUnitsHostile,
   getAttackableTargets,
-  getReachableHexes,
+  getReachableHexesWithMeta,
   GRID_COLS,
   GRID_ROWS,
   hexDistance,
@@ -99,6 +113,7 @@ import {
   AttackVisualType,
   CityBuildingId,
   CityData,
+  CityFocus,
   DifficultyTier,
   DoctrineId,
   Era,
@@ -138,6 +153,7 @@ export default function App() {
   const [diplomacyOpen, setDiplomacyOpen] = useState<boolean>(false);
   const [rankingsOpen, setRankingsOpen] = useState<boolean>(false);
   const [saveLoadOpen, setSaveLoadOpen] = useState<boolean>(false);
+  const [cityViewCityId, setCityViewCityId] = useState<string | null>(null);
   const [diplomacyFeedback, setDiplomacyFeedback] = useState<string | null>(null);
   const [firstContactQueue, setFirstContactQueue] = useState<FactionId[]>([]);
   const [ruinToast, setRuinToast] = useState<RuinDiscoveryResult | null>(null);
@@ -153,6 +169,9 @@ export default function App() {
   const [attackPreview, setAttackPreview] = useState<
     (CombatPreview & { screenX: number; screenY: number; key: string }) | null
   >(null);
+  const [skippedUnitIds, setSkippedUnitIds] = useState<Set<string>>(() => new Set());
+  const [dismissedProdCityIds, setDismissedProdCityIds] = useState<Set<string>>(() => new Set());
+  const [forceCityPanelToken, setForceCityPanelToken] = useState<number>(0);
   const [, setUiTick] = useState<number>(0);
   const bumpUi = useCallback(() => setUiTick((t) => t + 1), []);
 
@@ -160,7 +179,9 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const hoveredHexRef = useRef<HexCoord | null>(null);
   const selectedHexRef = useRef<HexCoord | null>(null);
+  const selectedUnitCoordRef = useRef<HexCoord | null>(null);
   const attackPreviewKeyRef = useRef<string | null>(null);
+  const attackPreviewTargetRef = useRef<{ coord: HexCoord; preview: CombatPreview } | null>(null);
 
   const moveAnimsRef = useRef<Map<string, MoveAnim>>(new Map());
   const aiDisplayPosRef = useRef<Map<string, HexCoord>>(new Map());
@@ -177,6 +198,7 @@ export default function App() {
     shakeX: 0,
     shakeY: 0,
   });
+  const cameraTargetRef = useRef<{ panX: number; panY: number } | null>(null);
 
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const gestureRef = useRef<{
@@ -222,6 +244,7 @@ export default function App() {
   useEffect(() => {
     selectedHexRef.current = selectedHex;
     attackPreviewKeyRef.current = null;
+    attackPreviewTargetRef.current = null;
     setAttackPreview(null);
   }, [selectedHex]);
 
@@ -270,6 +293,7 @@ export default function App() {
 
   const focusCameraOnHex = useCallback(
     (col: number, row: number) => {
+      cameraTargetRef.current = null;
       const pt = hexToPixel(col, row);
       const cam = cameraRef.current;
       cam.panX = -pt.x * cam.zoom;
@@ -279,6 +303,15 @@ export default function App() {
     },
     [clampCamera]
   );
+
+  const smoothPanToHex = useCallback((col: number, row: number) => {
+    const pt = hexToPixel(col, row);
+    const cam = cameraRef.current;
+    cameraTargetRef.current = {
+      panX: -pt.x * cam.zoom,
+      panY: -pt.y * cam.zoom,
+    };
+  }, []);
 
   const centerCameraToMap = useCallback(() => {
     const canvas = canvasRef.current;
@@ -432,6 +465,7 @@ export default function App() {
       setDiplomacyOpen(false);
       setRankingsOpen(false);
       setSaveLoadOpen(false);
+      setCityViewCityId(null);
       setDiplomacyFeedback(null);
       setFirstContactQueue([]);
       setRuinToast(null);
@@ -439,6 +473,9 @@ export default function App() {
       setCrisisBannerDismissed(false);
       setPendingTrespassMove(null);
       setAttackPreview(null);
+      setSkippedUnitIds(new Set());
+      setDismissedProdCityIds(new Set());
+      cameraTargetRef.current = null;
       refreshPlayerVisibilityAndContacts(world);
       setPhase('PLAYING');
 
@@ -450,6 +487,7 @@ export default function App() {
       const cap = world.cities.find((c) => c.owner === chosenFaction && c.isCapital);
       const focus = startSettler ?? startUnit ?? cap;
       setSelectedHex(focus ? { col: focus.col, row: focus.row } : null);
+      soundEngine.playTurnStart();
       bumpUi();
 
       requestAnimationFrame(() => {
@@ -486,6 +524,7 @@ export default function App() {
       setDiplomacyOpen(false);
       setRankingsOpen(false);
       setSaveLoadOpen(false);
+      setCityViewCityId(null);
       setDiplomacyFeedback(null);
       setFirstContactQueue([]);
       setRuinToast(null);
@@ -493,6 +532,9 @@ export default function App() {
       setCrisisBannerDismissed(Boolean(world.crisis?.resolved));
       setPendingTrespassMove(null);
       setAttackPreview(null);
+      setSkippedUnitIds(new Set());
+      setDismissedProdCityIds(new Set());
+      cameraTargetRef.current = null;
       refreshPlayerVisibilityAndContacts(world);
       setPhase(
         world.victoryResult && !world.sandboxContinued ? world.victoryResult.outcome : 'PLAYING'
@@ -554,6 +596,13 @@ export default function App() {
     return u;
   }, [world, selectedHex, selectedTileVisibility, phase, isAiTurn, /* eslint-disable-line */ world?.units.length]);
 
+  useEffect(() => {
+    selectedUnitCoordRef.current =
+      selectedUnit && world && !selectedUnit.isRogue && selectedUnit.factionId === world.playerFaction
+        ? { col: selectedUnit.col, row: selectedUnit.row }
+        : null;
+  }, [selectedUnit, world]);
+
   const selectedCity = useMemo(() => {
     if (!world || !selectedHex || selectedTileVisibility === 'unexplored') return null;
     return (
@@ -606,7 +655,7 @@ export default function App() {
     selectedUnit.id === spawnModeUnitId &&
     spawnableHexesForSelected.size > 0;
 
-  const reachableHexes = useMemo(() => {
+  const reachableMeta = useMemo(() => {
     if (
       !world ||
       !selectedUnit ||
@@ -616,10 +665,10 @@ export default function App() {
       isBridgeMode ||
       isSpawnMode
     ) {
-      return new Map<string, number>();
+      return { reachable: new Map<string, number>(), zocStopKeys: new Set<string>() };
     }
     const fState = world.factions[world.playerFaction];
-    return getReachableHexes(
+    return getReachableHexesWithMeta(
       selectedUnit,
       fState.era,
       world.grid,
@@ -631,6 +680,9 @@ export default function App() {
       true
     );
   }, [world, selectedUnit, isAiTurn, isBridgeMode, isSpawnMode]);
+
+  const reachableHexes = reachableMeta.reachable;
+  const zocStopKeys = reachableMeta.zocStopKeys;
 
   const trespassTargetKeys = useMemo(() => {
     const out = new Set<string>();
@@ -714,6 +766,7 @@ export default function App() {
 
   const overlayRef = useRef({
     reachableHexes,
+    zocStopKeys,
     attackableUnitKeys: filteredAttackableUnitKeys,
     attackableCityKeys: attackTargets.enemyCityKeys,
     attackableRiftKeys: attackTargets.enemyRiftKeys,
@@ -726,6 +779,7 @@ export default function App() {
   useEffect(() => {
     overlayRef.current = {
       reachableHexes,
+      zocStopKeys,
       attackableUnitKeys: filteredAttackableUnitKeys,
       attackableCityKeys: attackTargets.enemyCityKeys,
       attackableRiftKeys: attackTargets.enemyRiftKeys,
@@ -736,6 +790,7 @@ export default function App() {
     };
   }, [
     reachableHexes,
+    zocStopKeys,
     filteredAttackableUnitKeys,
     attackTargets,
     plunderTargetKeys,
@@ -777,6 +832,23 @@ export default function App() {
             }
           });
 
+          if (cameraTargetRef.current) {
+            const target = cameraTargetRef.current;
+            const cam = cameraRef.current;
+            const dx = target.panX - cam.panX;
+            const dy = target.panY - cam.panY;
+            if (Math.hypot(dx, dy) < 0.75) {
+              cam.panX = target.panX;
+              cam.panY = target.panY;
+              cameraTargetRef.current = null;
+            } else {
+              const factor = 1 - Math.exp(-dt * 0.014);
+              cam.panX += dx * factor;
+              cam.panY += dy * factor;
+            }
+            clampCamera();
+          }
+
           if (shakeRef.current > 0.1) {
             cameraRef.current.shakeX = (Math.random() - 0.5) * shakeRef.current * 2;
             cameraRef.current.shakeY = (Math.random() - 0.5) * shakeRef.current * 2;
@@ -813,6 +885,7 @@ export default function App() {
             selectedHex: selectedHexRef.current,
             hoveredHex: hoveredHexRef.current,
             reachableHexes: overlayRef.current.reachableHexes,
+            zocStopKeys: overlayRef.current.zocStopKeys,
             attackableUnitKeys: overlayRef.current.attackableUnitKeys,
             attackableCityKeys: overlayRef.current.attackableCityKeys,
             attackableRiftKeys: overlayRef.current.attackableRiftKeys,
@@ -820,6 +893,9 @@ export default function App() {
             trespassTargetKeys: overlayRef.current.trespassTargetKeys,
             bridgeTargetKeys: overlayRef.current.bridgeTargetKeys,
             spawnTargetKeys: overlayRef.current.spawnTargetKeys,
+            selectedUnitCoord: selectedUnitCoordRef.current,
+            hoveredAttackTarget: attackPreviewTargetRef.current?.coord ?? null,
+            hoveredAttackPreview: attackPreviewTargetRef.current?.preview ?? null,
             tradeRoutes: w.tradeRoutes,
             rifts: w.crisis?.portals,
             moveAnims: moveAnimsRef.current,
@@ -931,7 +1007,7 @@ export default function App() {
       // 1. If we have a friendly unit selected and clicked a reachable plunder target OR attack target
       if (activeUnit && !activeUnit.hasAttacked) {
         const fState = w.factions[w.playerFaction];
-        const reach = getReachableHexes(
+        const { reachable: reach } = getReachableHexesWithMeta(
           activeUnit,
           fState.era,
           w.grid,
@@ -949,6 +1025,7 @@ export default function App() {
           const plundered = plunderTraderOnHex(w, activeUnit, coord.col, coord.row);
           if (plundered) {
             attackPreviewKeyRef.current = null;
+            attackPreviewTargetRef.current = null;
             setAttackPreview(null);
             startMoveAnim(activeUnit.id, oldCol, oldRow, coord.col, coord.row);
             soundEngine.playCoins();
@@ -982,6 +1059,7 @@ export default function App() {
           targets.enemyRiftKeys.has(clickedKey)
         ) {
           attackPreviewKeyRef.current = null;
+          attackPreviewTargetRef.current = null;
           setAttackPreview(null);
           const bp = getUnitBlueprintForUnit(
             activeUnit,
@@ -1113,7 +1191,7 @@ export default function App() {
       // 2. If we clicked a reachable movement hex -> Plunder Trader, Check Trespass, or Move!
       if (activeUnit) {
         const fState = w.factions[w.playerFaction];
-        const reach = getReachableHexes(
+        const { reachable: reach, zocStopKeys: stepZocStops } = getReachableHexesWithMeta(
           activeUnit,
           fState.era,
           w.grid,
@@ -1126,6 +1204,7 @@ export default function App() {
         );
         if (reach.has(clickedKey)) {
           attackPreviewKeyRef.current = null;
+          attackPreviewTargetRef.current = null;
           setAttackPreview(null);
           const oldCol = activeUnit.col;
           const oldRow = activeUnit.row;
@@ -1168,12 +1247,18 @@ export default function App() {
             return;
           }
 
+          const hitZocStop = stepZocStops.has(clickedKey);
           activeUnit.col = coord.col;
           activeUnit.row = coord.row;
-          activeUnit.movesLeft = Math.max(0, Number((activeUnit.movesLeft - cost).toFixed(2)));
+          activeUnit.movesLeft = hitZocStop
+            ? 0
+            : Math.max(0, Number((activeUnit.movesLeft - cost).toFixed(2)));
           activeUnit.isFortified = false;
           startMoveAnim(activeUnit.id, oldCol, oldRow, coord.col, coord.row);
-          soundEngine.playMarch();
+          soundEngine.playMarch(activeUnit.slot);
+          if (hitZocStop) {
+            spawnFloatingText(coord.col, coord.row, 'ZONE OF CONTROL!', '#fb923c');
+          }
 
           const campRes = clearRogueCampIfPresent(w, activeUnit);
           if (campRes?.cleared) {
@@ -1196,6 +1281,17 @@ export default function App() {
       soundEngine.playUiClick();
       setBridgeModeUnitId(null);
       setSpawnModeUnitId(null);
+      const clickedOwnedCity = w.cities.find(
+        (c) => c.col === coord.col && c.row === coord.row && c.owner === w.playerFaction
+      );
+      const unitOnHex = w.units.find(
+        (u) => u.hp > 0 && u.col === coord.col && u.row === coord.row
+      );
+      const alreadySelectedThisHex =
+        selectedHexRef.current?.col === coord.col && selectedHexRef.current?.row === coord.row;
+      if (clickedOwnedCity && (!unitOnHex || alreadySelectedThisHex)) {
+        setCityViewCityId(clickedOwnedCity.id);
+      }
       setSelectedHex(coord);
       bumpUi();
     },
@@ -1234,6 +1330,7 @@ export default function App() {
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    cameraTargetRef.current = null;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -1322,6 +1419,10 @@ export default function App() {
             if (preview) {
               const rect = e.currentTarget.getBoundingClientRect();
               attackPreviewKeyRef.current = key;
+              attackPreviewTargetRef.current = {
+                coord: { col: hex.col, row: hex.row },
+                preview,
+              };
               setAttackPreview({
                 ...preview,
                 screenX: e.clientX - rect.left,
@@ -1335,6 +1436,7 @@ export default function App() {
       }
       if (attackPreviewKeyRef.current !== null) {
         attackPreviewKeyRef.current = null;
+        attackPreviewTargetRef.current = null;
         setAttackPreview(null);
       }
     }
@@ -1386,6 +1488,7 @@ export default function App() {
   const onWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    cameraTargetRef.current = null;
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left - rect.width / 2;
     const sy = e.clientY - rect.top - rect.height / 2;
@@ -1524,9 +1627,14 @@ export default function App() {
       fState.doctrine,
       fState.era
     );
+    if (bp.strategicResourceReq) {
+      const resSummary = getFactionResourceSummary(w, w.playerFaction);
+      const avail = resSummary.strategic[bp.strategicResourceReq.resource]?.available ?? 0;
+      if (avail < bp.strategicResourceReq.amount) return;
+    }
     const finalCost = bp.isCivilian
-      ? getCityBuildingOrCivilianCost(bp.cost, city, w.tradeRoutes, fState)
-      : getCityUnitCost(bp.cost, city, w.tradeRoutes, fState);
+      ? getCityBuildingOrCivilianCost(bp.cost, city, w.tradeRoutes, fState, w.grid)
+      : getCityUnitCost(bp.cost, city, w.tradeRoutes, fState, w.grid);
     if (fState.gold < finalCost) return;
 
     fState.gold -= finalCost;
@@ -1538,7 +1646,9 @@ export default function App() {
       sourceEra,
       false,
       fState.researchedTechIds,
-      city
+      city,
+      fState.doctrine,
+      fState.era
     );
     w.units.push(unit);
     soundEngine.playUiClick();
@@ -1591,7 +1701,7 @@ export default function App() {
       city.defenseLevel += 1;
       city.maxHp += 25;
       city.hp = Math.min(city.maxHp, city.hp + 30);
-      soundEngine.playUiClick();
+      soundEngine.playConstructionComplete();
       spawnFloatingText(city.col, city.row, '+WALLS & +30 HP', '#34d399');
     }
     bumpUi();
@@ -1601,11 +1711,7 @@ export default function App() {
     const w = worldRef.current;
     if (!w || isAiTurn || city.owner !== w.playerFaction) return;
     if (constructCityBuilding(w, city, buildingId)) {
-      if (buildingId === 'market' || buildingId === 'bank') {
-        soundEngine.playCoins();
-      } else {
-        soundEngine.playUiClick();
-      }
+      soundEngine.playConstructionComplete();
       const bDef = CITY_BUILDINGS[buildingId];
       spawnFloatingText(city.col, city.row, bDef.name.toUpperCase(), '#e2be73');
       bumpUi();
@@ -1625,6 +1731,44 @@ export default function App() {
         res.completedImmediately ? 'ASCENSION COMPLETE!' : 'ASCENSION MONUMENT!',
         '#38bdf8'
       );
+      bumpUi();
+    }
+  };
+
+  const handleToggleCitizenLock = (city: CityData, col: number, row: number) => {
+    const w = worldRef.current;
+    if (!w || isAiTurn || city.owner !== w.playerFaction) return;
+    const res = toggleCityCitizenLock(w, city, col, row);
+    if (res.ok) {
+      soundEngine.playUiClick();
+      bumpUi();
+    }
+  };
+
+  const handleResetCitizenLocks = (city: CityData) => {
+    const w = worldRef.current;
+    if (!w || isAiTurn || city.owner !== w.playerFaction) return;
+    resetCityCitizenLocks(w, city);
+    soundEngine.playUiClick();
+    bumpUi();
+  };
+
+  const handleChangeCityFocus = (city: CityData, focus: CityFocus) => {
+    const w = worldRef.current;
+    if (!w || isAiTurn || city.owner !== w.playerFaction) return;
+    setCityFocus(w, city, focus);
+    soundEngine.playUiClick();
+    bumpUi();
+  };
+
+  const handleBuyCityTile = (city: CityData, col: number, row: number) => {
+    const w = worldRef.current;
+    if (!w || isAiTurn || city.owner !== w.playerFaction) return;
+    const res = buyTileForCity(w, city, col, row);
+    if (res.ok) {
+      soundEngine.playCoins();
+      spawnFloatingText(col, row, 'TILE CLAIMED', '#e2be73');
+      refreshPlayerVisibilityAndContacts(w);
       bumpUi();
     }
   };
@@ -1677,7 +1821,7 @@ export default function App() {
     if (!res.ok || !res.type) return;
     setBridgeModeUnitId(null);
     setSpawnModeUnitId(null);
-    soundEngine.playUiClick();
+    soundEngine.playConstructionComplete();
     if (res.type === 'farm') {
       spawnFloatingText(unit.col, unit.row, '+3 FOOD +1G', '#6ee7b7');
     } else if (res.type === 'mine') {
@@ -1697,7 +1841,7 @@ export default function App() {
     if (!buildRoadWithBuilder(w, unit)) return;
     setBridgeModeUnitId(null);
     setSpawnModeUnitId(null);
-    soundEngine.playUiClick();
+    soundEngine.playConstructionComplete();
     spawnFloatingText(unit.col, unit.row, 'ROAD BUILT', '#d6b472');
     bumpUi();
   };
@@ -1714,7 +1858,7 @@ export default function App() {
 
     const trespassRes = commitBorderTrespass(w, w.playerFaction, pending.targetFactionId);
     if (trespassRes.warDeclared) {
-      soundEngine.playEraHorn();
+      soundEngine.playWarDeclaration();
       shakeRef.current = Math.max(shakeRef.current, 4);
       spawnFloatingText(
         pending.toCol,
@@ -1731,7 +1875,7 @@ export default function App() {
     unit.movesLeft = Math.max(0, Number((unit.movesLeft - pending.cost).toFixed(2)));
     unit.isFortified = false;
     startMoveAnim(unit.id, oldCol, oldRow, pending.toCol, pending.toRow);
-    soundEngine.playMarch();
+    soundEngine.playMarch(unit.slot);
 
     const campRes = clearRogueCampIfPresent(w, unit);
     if (campRes?.cleared) {
@@ -1752,7 +1896,7 @@ export default function App() {
     const w = worldRef.current;
     if (!w) return;
     declareWarBetween(w, w.playerFaction, fid);
-    soundEngine.playEraHorn();
+    soundEngine.playWarDeclaration();
     const cap = w.cities.find((c) => c.owner === w.playerFaction);
     if (cap) {
       spawnFloatingText(cap.col, cap.row, `WAR: ${FACTIONS[fid].name.toUpperCase()}`, '#f87171');
@@ -1778,7 +1922,7 @@ export default function App() {
     const w = worldRef.current;
     if (!w || isAiTurn) return;
     if (declareWarBetween(w, w.playerFaction, targetId)) {
-      soundEngine.playEraHorn();
+      soundEngine.playWarDeclaration();
       setDiplomacyFeedback(`War declared on ${FACTIONS[targetId].name}!`);
       const cap = w.cities.find((c) => c.owner === w.playerFaction);
       if (cap) {
@@ -1832,16 +1976,29 @@ export default function App() {
         u.factionId === w.playerFaction &&
         u.hp > 0 &&
         !u.rooted &&
-        (u.movesLeft > 0 || !u.hasAttacked)
+        (u.movesLeft > 0 || !u.hasAttacked) &&
+        !skippedUnitIds.has(u.id)
     );
-    if (ready.length === 0) return;
+    const pool =
+      ready.length > 0
+        ? ready
+        : w.units.filter(
+            (u) =>
+              !u.isRogue &&
+              u.factionId === w.playerFaction &&
+              u.hp > 0 &&
+              !u.rooted &&
+              (u.movesLeft > 0 || !u.hasAttacked)
+          );
+    if (pool.length === 0) return;
 
-    const curIdx = selectedUnit ? ready.findIndex((u) => u.id === selectedUnit.id) : -1;
-    const next = ready[(curIdx + 1) % ready.length];
+    const curIdx = selectedUnit ? pool.findIndex((u) => u.id === selectedUnit.id) : -1;
+    const next = pool[(curIdx + 1) % pool.length];
     soundEngine.playUiClick();
     setBridgeModeUnitId(null);
     setSpawnModeUnitId(null);
     setSelectedHex({ col: next.col, row: next.row });
+    smoothPanToHex(next.col, next.row);
     bumpUi();
   };
 
@@ -1922,7 +2079,7 @@ export default function App() {
 
           if (ev.type === 'war_declared') {
             if (ev.targetFactionId === w.playerFaction) {
-              soundEngine.playEraHorn();
+              soundEngine.playWarDeclaration();
               shakeRef.current = Math.max(shakeRef.current, 4);
               const alertCol = isHexVis(ev.toCol, ev.toRow)
                 ? ev.toCol
@@ -1982,7 +2139,7 @@ export default function App() {
             }
           } else if (ev.type === 'wonder_completed' && ev.announcement) {
             pushAnnouncement(ev.announcement);
-            soundEngine.playEraHorn();
+            soundEngine.playConstructionComplete();
             if (isHexVis(ev.toCol, ev.toRow)) {
               spawnFloatingText(ev.toCol, ev.toRow, 'WONDER BUILT!', '#f5d78e');
             }
@@ -2009,7 +2166,7 @@ export default function App() {
             aiDisplayPosRef.current.set(ev.unit.id, { col: ev.toCol, row: ev.toRow });
             if (isHexVis(ev.fromCol, ev.fromRow) || isHexVis(ev.toCol, ev.toRow)) {
               startMoveAnim(ev.unit.id, ev.fromCol, ev.fromRow, ev.toCol, ev.toRow);
-              soundEngine.playMarch();
+              soundEngine.playMarch(ev.unit.slot);
             }
           } else if (ev.type === 'capture') {
             if (isHexVis(ev.toCol, ev.toRow)) {
@@ -2217,7 +2374,7 @@ export default function App() {
             aiDisplayPosRef.current.set(rev.unit.id, { col: rev.toCol, row: rev.toRow });
             if (isHexVis(rev.fromCol, rev.fromRow) || isHexVis(rev.toCol, rev.toRow)) {
               startMoveAnim(rev.unit.id, rev.fromCol, rev.fromRow, rev.toCol, rev.toRow);
-              soundEngine.playMarch();
+              soundEngine.playMarch(rev.unit.slot);
             }
           } else if (rev.type === 'plunder' && rev.fromCol !== undefined && rev.fromRow !== undefined) {
             aiDisplayPosRef.current.set(rev.unit.id, { col: rev.toCol, row: rev.toRow });
@@ -2276,7 +2433,7 @@ export default function App() {
       for (const ann of turnRes.wonderAnnouncements) {
         pushAnnouncement(ann);
         if (ann.kind === 'wonder_completed') {
-          soundEngine.playEraHorn();
+          soundEngine.playConstructionComplete();
           shakeRef.current = Math.max(shakeRef.current, 4);
           if (ann.col !== undefined && ann.row !== undefined) {
             spawnFloatingText(ann.col, ann.row, 'WONDER COMPLETE!', '#f5d78e');
@@ -2330,6 +2487,13 @@ export default function App() {
         }
       }
       const cap = w.cities.find((c) => c.owner === w.playerFaction);
+      if (turnRes.goldenAgeStarted) {
+        soundEngine.playEraHorn();
+        shakeRef.current = Math.max(shakeRef.current, 4);
+        if (cap) {
+          spawnFloatingText(cap.col, cap.row, 'GOLDEN AGE! +20% GOLD & PROD', '#fbbf24');
+        }
+      }
       if (turnRes.ascensionCompletedNow && cap) {
         soundEngine.playEraHorn();
         shakeRef.current = 5;
@@ -2362,8 +2526,11 @@ export default function App() {
       saveAutoCampaign(w);
       setAutoSaveMeta(getAutoSaveSummary());
 
+      setSkippedUnitIds(new Set());
+      setDismissedProdCityIds(new Set());
       setIsAiTurn(false);
       setActiveAiName(null);
+      soundEngine.playTurnStart();
       bumpUi();
     }, delay);
 
@@ -2388,15 +2555,167 @@ export default function App() {
 
   const playerState = world.factions[world.playerFaction];
   const income = getFactionIncome(world, world.playerFaction);
+  const happinessSummary = getFactionHappinessSummary(world, world.playerFaction);
+  const resourceSummary = getFactionResourceSummary(world, world.playerFaction);
+  const activeCityViewCity = cityViewCityId
+    ? world.cities.find((c) => c.id === cityViewCityId && c.owner === world.playerFaction) ?? null
+    : null;
   const ownedCities = world.cities.filter((c) => c.owner === world.playerFaction);
-  const readyUnitsCount = world.units.filter(
+  const readyUnits = world.units.filter(
     (u) =>
       !u.isRogue &&
       u.factionId === world.playerFaction &&
       u.hp > 0 &&
       !u.rooted &&
       (u.movesLeft > 0 || !u.hasAttacked)
-  ).length;
+  );
+  const pendingOrderUnits = readyUnits.filter((u) => !skippedUnitIds.has(u.id));
+  const readyUnitsCount = pendingOrderUnits.length;
+
+  const unlockedBuildings = getUnlockedBuildings(playerState);
+  const techBonusesForTurn = computeTechBonuses(world.playerFaction, playerState.researchedTechIds);
+  const cityNeedingProduction =
+    ownedCities.find((city) => {
+      if (dismissedProdCityIds.has(city.id)) return false;
+      if (city.building !== null || city.activeWonder || playerState.ascensionCityId === city.id) {
+        return false;
+      }
+      const canAffordBuilding = unlockedBuildings.some(
+        (b) =>
+          playerState.gold >=
+          getCityBuildingOrCivilianCost(b.cost, city, world.tradeRoutes, playerState, world.grid)
+      );
+      if (canAffordBuilding) return true;
+      const canAffordWonder = WORLD_WONDERS.some(
+        (wd) => canCityBuildWonder(world, city, wd.id).ok
+      );
+      if (canAffordWonder) return true;
+      if (
+        techBonusesForTurn.ascensionProjectUnlocked &&
+        !playerState.ascensionCompleted &&
+        !playerState.ascensionCityId &&
+        playerState.gold >= ASCENSION_GOLD_COST
+      ) {
+        return true;
+      }
+      return false;
+    }) ?? null;
+
+  const availableTechsCount = getAvailableTechIds(playerState).length;
+  const needsResearch = !playerState.activeTechId && availableTechsCount > 0;
+  const needsDoctrine = playerState.era >= 2 && playerState.doctrine === null;
+
+  let smartTurnAction: SmartTurnAction;
+  if (needsResearch) {
+    smartTurnAction = {
+      kind: 'choose_research',
+      labelTop: 'ACTION NEEDED',
+      labelBottom: 'Choose Research',
+      tooltip: 'Select a new technology to research before ending your turn.',
+    };
+  } else if (cityNeedingProduction) {
+    smartTurnAction = {
+      kind: 'choose_production',
+      labelTop: cityNeedingProduction.name,
+      labelBottom: 'Choose Production',
+      tooltip: `Construct a building or Wonder in ${cityNeedingProduction.name} (or Skip).`,
+      cityId: cityNeedingProduction.id,
+    };
+  } else if (needsDoctrine) {
+    smartTurnAction = {
+      kind: 'choose_doctrine',
+      labelTop: `ERA ${ERA_ROMAN[playerState.era]} UNLOCKED`,
+      labelBottom: 'Choose Doctrine',
+      tooltip: 'Select an imperial Doctrine policy for your realm.',
+    };
+  } else if (pendingOrderUnits.length > 0) {
+    smartTurnAction = {
+      kind: 'unit_orders',
+      labelTop: `${pendingOrderUnits.length} IDLE`,
+      labelBottom: 'Unit Needs Orders',
+      tooltip: 'Focus the next idle unit that still has moves or attacks.',
+      count: pendingOrderUnits.length,
+      unitId: pendingOrderUnits[0].id,
+    };
+  } else {
+    smartTurnAction = {
+      kind: 'next_turn',
+      labelTop: `TURN ${world.turn}`,
+      labelBottom: 'Next Turn',
+      tooltip: 'End your turn and resolve rival AI moves.',
+    };
+  }
+
+  const handleSmartTurnAction = () => {
+    if (isAiTurn || phase !== 'PLAYING') return;
+    if (smartTurnAction.kind === 'choose_research') {
+      soundEngine.playUiClick();
+      setResearchOpen(true);
+      return;
+    }
+    if (smartTurnAction.kind === 'choose_production' && cityNeedingProduction) {
+      soundEngine.playUiClick();
+      setBridgeModeUnitId(null);
+      setSpawnModeUnitId(null);
+      setSelectedHex({ col: cityNeedingProduction.col, row: cityNeedingProduction.row });
+      smoothPanToHex(cityNeedingProduction.col, cityNeedingProduction.row);
+      setForceCityPanelToken((t) => t + 1);
+      bumpUi();
+      return;
+    }
+    if (smartTurnAction.kind === 'choose_doctrine') {
+      soundEngine.playUiClick();
+      setDoctrineOpen(true);
+      return;
+    }
+    if (smartTurnAction.kind === 'unit_orders' && pendingOrderUnits.length > 0) {
+      const curIdx = selectedUnit
+        ? pendingOrderUnits.findIndex((u) => u.id === selectedUnit.id)
+        : -1;
+      const target = pendingOrderUnits[(curIdx + 1) % pendingOrderUnits.length];
+      soundEngine.playUiClick();
+      setBridgeModeUnitId(null);
+      setSpawnModeUnitId(null);
+      setSelectedHex({ col: target.col, row: target.row });
+      smoothPanToHex(target.col, target.row);
+      bumpUi();
+      return;
+    }
+    handleEndTurn();
+  };
+
+  const handleSkipSmartAction = () => {
+    if (isAiTurn || phase !== 'PLAYING') return;
+    soundEngine.playUiClick();
+    if (smartTurnAction.kind === 'choose_production' && cityNeedingProduction) {
+      setDismissedProdCityIds((prev) => {
+        const next = new Set(prev);
+        next.add(cityNeedingProduction.id);
+        return next;
+      });
+      return;
+    }
+    if (smartTurnAction.kind === 'unit_orders' && pendingOrderUnits.length > 0) {
+      const targetToSkip =
+        selectedUnit && pendingOrderUnits.some((u) => u.id === selectedUnit.id)
+          ? selectedUnit
+          : pendingOrderUnits[0];
+      const nextRemaining = pendingOrderUnits.filter((u) => u.id !== targetToSkip.id);
+      setSkippedUnitIds((prev) => {
+        const next = new Set(prev);
+        next.add(targetToSkip.id);
+        return next;
+      });
+      if (nextRemaining.length > 0) {
+        const nextFocus = nextRemaining[0];
+        setBridgeModeUnitId(null);
+        setSpawnModeUnitId(null);
+        setSelectedHex({ col: nextFocus.col, row: nextFocus.row });
+        smoothPanToHex(nextFocus.col, nextFocus.row);
+      }
+      bumpUi();
+    }
+  };
   const activeWarsCount = world.aiFactions.filter(
     (fid) => !world.factions[fid].isEliminated && getRelation(world, world.playerFaction, fid).status === 'war'
   ).length;
@@ -2452,6 +2771,8 @@ export default function App() {
         playerState={playerState}
         goldIncome={income.gold}
         scienceIncome={income.science}
+        happinessSummary={happinessSummary}
+        resourceSummary={resourceSummary}
         activeWarsCount={activeWarsCount}
         discoveredRivalsCount={discoveredRivalsCount}
         wondersBuiltCount={wondersBuiltCount}
@@ -2498,6 +2819,7 @@ export default function App() {
           setDiplomacyOpen(false);
           setRankingsOpen(false);
           setSaveLoadOpen(false);
+          setCityViewCityId(null);
           setDiplomacyFeedback(null);
           setFirstContactQueue([]);
           setRuinToast(null);
@@ -2526,6 +2848,7 @@ export default function App() {
               hoveredHexRef.current = null;
               if (attackPreviewKeyRef.current !== null) {
                 attackPreviewKeyRef.current = null;
+                attackPreviewTargetRef.current = null;
                 setAttackPreview(null);
               }
             }
@@ -2709,48 +3032,77 @@ export default function App() {
           </div>
         )}
 
-        {/* Tactical Attack Preview Tooltip */}
+        {/* Civ V-Style Interactive Combat Preview Tooltip */}
         {attackPreview && !isAiTurn && (
           <div
-            className="pointer-events-none absolute z-30 w-[256px] iron-panel rounded-xs border border-[#c59b49] p-2.5 text-xs shadow-[0_12px_32px_rgba(0,0,0,0.9)]"
+            className="pointer-events-none absolute z-30 w-[280px] iron-panel rounded-xs border border-[#c59b49] p-2.5 text-xs shadow-[0_14px_36px_rgba(0,0,0,0.92)]"
             style={{
               left: Math.min(
                 Math.max(12, attackPreview.screenX + 18),
-                Math.max(12, (lastCanvasSizeRef.current.width || 800) - 270)
+                Math.max(12, (lastCanvasSizeRef.current.width || 800) - 294)
               ),
               top: Math.min(
-                Math.max(12, attackPreview.screenY - 12),
-                Math.max(12, (lastCanvasSizeRef.current.height || 500) - 180)
+                Math.max(12, attackPreview.screenY - 14),
+                Math.max(12, (lastCanvasSizeRef.current.height || 500) - 220)
               ),
             }}
           >
-            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#4a3b20]">
+            {/* Attacker vs Defender Header */}
+            <div className="flex items-start justify-between gap-2 pb-1.5 border-b border-[#4a3b20]">
               <div className="min-w-0">
-                <div className="font-display font-bold text-[#f3ecdd] truncate">
-                  {attackPreview.targetName}
+                <div className="text-[10px] font-display uppercase tracking-wider text-[#e2be73] truncate">
+                  {attackPreview.attackerName} → {attackPreview.targetName}
                 </div>
-                <div className="text-[10px] text-[#a89f8c] truncate">
+                <div className="text-[10px] text-[#a89f8c] truncate mt-0.5">
                   {attackPreview.targetFactionName} · {attackPreview.terrainName}
                 </div>
               </div>
-              <span className="font-mono-num text-[11px] font-semibold text-[#fca5a5] shrink-0">
-                {attackPreview.targetHp}/{attackPreview.targetMaxHp}
+              <span className="font-mono-num text-[10px] font-semibold text-[#fca5a5] shrink-0 text-right">
+                {attackPreview.targetHp} →{' '}
+                {Math.max(0, attackPreview.targetHp - attackPreview.expectedDamage)} HP
               </span>
             </div>
 
+            {/* Deterministic Damage & Counter-Damage Breakdown */}
             <div className="grid grid-cols-2 gap-2 py-1.5 font-mono-num">
-              <div className="flex items-center gap-1.5 text-[#fca5a5]">
-                <Swords className="w-3.5 h-3.5 text-[#f87171] shrink-0" />
-                <span>Deal {attackPreview.expectedDamage}</span>
+              <div className="rounded-xs border border-[#7f1d1d]/70 bg-[#1f1013] px-2 py-1">
+                <div className="text-[9px] uppercase tracking-wider text-[#fca5a5]/80">
+                  Expected Damage
+                </div>
+                <div className="flex items-center gap-1.5 text-sm font-bold text-[#f87171]">
+                  <Swords className="w-3.5 h-3.5 text-[#f87171] shrink-0" />
+                  <span>-{attackPreview.expectedDamage}</span>
+                </div>
               </div>
-              <div className="flex items-center justify-end gap-1.5 text-[#fb923c]">
-                <Shield className="w-3.5 h-3.5 text-[#fb923c] shrink-0" />
-                <span>
-                  {attackPreview.expectedCounterDamage > 0
-                    ? `Recv ${attackPreview.expectedCounterDamage}`
-                    : 'No Counter'}
+              <div className="rounded-xs border border-[#7c2d12]/70 bg-[#1d140f] px-2 py-1 text-right">
+                <div className="text-[9px] uppercase tracking-wider text-[#fdba74]/80">
+                  Counter-Damage
+                </div>
+                <div className="flex items-center justify-end gap-1.5 text-sm font-bold text-[#fb923c]">
+                  <Shield className="w-3.5 h-3.5 text-[#fb923c] shrink-0" />
+                  <span>
+                    {attackPreview.expectedCounterDamage > 0
+                      ? `-${attackPreview.expectedCounterDamage}`
+                      : '0 (Safe)'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Attacker HP Bar & Outcome Badges */}
+            <div className="flex items-center justify-between gap-2 pb-1.5 text-[10px] font-mono-num text-[#cbd5e1]">
+              <span>
+                Your HP: {attackPreview.attackerHp} →{' '}
+                <strong className={attackPreview.attackerWillDie ? 'text-[#f87171]' : 'text-[#e2e8f0]'}>
+                  {Math.max(0, attackPreview.attackerHp - attackPreview.expectedCounterDamage)}
+                </strong>
+                /{attackPreview.attackerMaxHp}
+              </span>
+              {attackPreview.flankingAlliesCount > 0 && (
+                <span className="text-[#6ee7b7] font-semibold">
+                  Flanking +{attackPreview.flankingBonusPct}%
                 </span>
-              </div>
+              )}
             </div>
 
             {(attackPreview.targetWillDieOrCapture || attackPreview.attackerWillDie) && (
@@ -2772,6 +3124,7 @@ export default function App() {
               </div>
             )}
 
+            {/* Active Combat Modifiers */}
             {attackPreview.modifiers.length > 0 && (
               <div className="pt-1.5 border-t border-[#3a3122] flex flex-wrap gap-1">
                 {attackPreview.modifiers.map((mod, idx) => (
@@ -2857,6 +3210,8 @@ export default function App() {
       <BottomPanel
         playerFaction={world.playerFaction}
         playerState={playerState}
+        happinessSummary={happinessSummary}
+        resourceSummary={resourceSummary}
         grid={world.grid}
         allCities={world.cities}
         selectedTile={selectedTile}
@@ -2875,6 +3230,8 @@ export default function App() {
             : null
         }
         readyUnitsCount={readyUnitsCount}
+        smartTurnAction={smartTurnAction}
+        forceCityPanelToken={forceCityPanelToken}
         bridgeableCount={bridgeableHexesForSelected.size}
         isBridgeMode={isBridgeMode}
         spawnableCount={spawnableHexesForSelected.size}
@@ -2915,7 +3272,12 @@ export default function App() {
           setBridgeModeUnitId(null);
           setSpawnModeUnitId(null);
           setSelectedHex({ col: city.col, row: city.row });
+          smoothPanToHex(city.col, city.row);
           bumpUi();
+        }}
+        onOpenCityView={(city) => {
+          soundEngine.playUiClick();
+          setCityViewCityId(city.id);
         }}
         onOpenResearch={() => {
           soundEngine.playUiClick();
@@ -2926,8 +3288,29 @@ export default function App() {
           setWondersOpen(true);
         }}
         onCycleReadyUnit={handleCycleReadyUnit}
-        onEndTurn={handleEndTurn}
+        onSmartTurnAction={handleSmartTurnAction}
+        onSkipSmartAction={handleSkipSmartAction}
       />
+
+      {activeCityViewCity && (
+        <CityViewModal
+          city={activeCityViewCity}
+          grid={world.grid}
+          allCities={world.cities}
+          playerFaction={world.playerFaction}
+          playerState={playerState}
+          tradeRoutes={world.tradeRoutes}
+          wonders={world.wonders ?? []}
+          happinessSummary={happinessSummary}
+          resourceSummary={resourceSummary}
+          isAiTurn={isAiTurn}
+          onToggleCitizenLock={handleToggleCitizenLock}
+          onResetCitizenLocks={handleResetCitizenLocks}
+          onChangeCityFocus={handleChangeCityFocus}
+          onBuyTile={handleBuyCityTile}
+          onClose={() => setCityViewCityId(null)}
+        />
+      )}
 
       <TechTreeModal
         open={researchOpen}
@@ -3037,7 +3420,7 @@ export default function App() {
                   >
                     {FACTIONS[pendingTrespassMove.targetFactionId].name}
                   </span>{' '}
-                  without an Open Borders treaty violates their sovereignty!
+                  (even friendly or allied realms) without an active Open Borders treaty violates their sovereignty!
                 </p>
                 <div className="mt-3 filigree-inset px-3 py-2 rounded-xs text-xs text-[#fca5a5] space-y-1">
                   <div>• Immediate <span className="font-mono-num font-bold">-40 Diplomatic Relationship</span> penalty</div>
@@ -3092,6 +3475,9 @@ export default function App() {
           }}
           onNewCampaign={() => {
             clearAiTimers();
+            cameraTargetRef.current = null;
+            setSkippedUnitIds(new Set());
+            setDismissedProdCityIds(new Set());
             setMapSeed(generateRandomSeedCode());
             setPhase('FACTION_SELECT');
           }}

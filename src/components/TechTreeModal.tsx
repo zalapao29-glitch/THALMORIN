@@ -18,6 +18,7 @@ import {
   FACTION_UNIQUE_UNITS,
   getResolvedTechNode,
   getTechRushGoldCost,
+  getUnitProgressionTier,
   TECH_ROW_LABELS,
   TECH_TREE_NODES,
   TechNodeDef,
@@ -269,16 +270,16 @@ export function TechTreeModal({
                   }`}
                   style={{ left: colX - 8, width: COL_W + 16 }}
                 >
-                  <div className="px-2.5 py-1.5 border-b border-[#2a3242]/70 flex items-center justify-between">
+                  <div className="px-2.5 py-1.5 border-b border-[#2a3242]/70 flex items-center justify-between gap-1">
                     <span
-                      className={`font-display text-xs font-extrabold tracking-wider uppercase ${
+                      className={`font-display text-xs font-extrabold tracking-wider uppercase shrink-0 ${
                         isCurrentEra ? 'text-[#f4d791]' : 'text-[#b8a98a]'
                       }`}
                     >
                       Era {ERA_ROMAN[era]}
                     </span>
-                    <span className="text-[10px] text-[#8b816f] truncate max-w-[120px]">
-                      {ERA_NAMES[era]}
+                    <span className="text-[10px] text-[#8b816f] truncate">
+                      {getUnitProgressionTier(era).name}
                     </span>
                   </div>
                 </div>

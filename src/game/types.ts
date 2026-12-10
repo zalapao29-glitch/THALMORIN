@@ -32,6 +32,19 @@ export type UnitSlot =
 
 export type TileImprovementType = 'farm' | 'mine' | 'mana_shrine';
 
+export type StrategicResourceId = 'iron' | 'mithril' | 'warhorses';
+export type LuxuryResourceId = 'elven_wine' | 'gemstones' | 'silk';
+export type ResourceId = StrategicResourceId | LuxuryResourceId;
+
+export interface TileYields {
+  food: number;
+  production: number;
+  gold: number;
+  science: number;
+}
+
+export type CityFocus = 'balanced' | 'food' | 'production' | 'gold' | 'science';
+
 export type TechRow = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
 export type CityBuildingId =
@@ -58,6 +71,28 @@ export type AttackVisualType =
   | 'laser'
   | 'necrotic';
 
+export type UnitProgressionTier = 1 | 2 | 3;
+
+export type AiPersonalityArchetype =
+  | 'diplomatic_trader'
+  | 'arcane_researcher'
+  | 'aggressive_expansionist'
+  | 'wonder_builder'
+  | 'arcane_opportunist'
+  | 'aggressive_conqueror';
+
+export interface AiPersonalityProfile {
+  archetype: AiPersonalityArchetype;
+  title: string;
+  summary: string;
+  aggression: number; // 0.5 - 1.5
+  expansion: number; // 0.5 - 1.5
+  scienceWeight: number; // 0.5 - 1.5
+  wonderWeight: number; // 0.5 - 1.5
+  tradeWeight: number; // 0.5 - 1.5
+  warmongerSensitivity: number; // 0.3 - 1.4
+}
+
 export interface UnitBlueprint {
   slot: UnitSlot;
   name: string;
@@ -71,6 +106,7 @@ export interface UnitBlueprint {
   cost: number;
   attackVisual: AttackVisualType;
   silhouette: string;
+  unitTier?: UnitProgressionTier;
   flying?: boolean;
   flankBonus?: number;
   siegeBonus?: number;
@@ -88,6 +124,10 @@ export interface UnitBlueprint {
   aoeSplash?: number;
   tradeRange?: number;
   tradeYieldMult?: number;
+  strategicResourceReq?: {
+    resource: StrategicResourceId;
+    amount: number;
+  };
 }
 
 export interface FactionDef {
@@ -99,6 +139,7 @@ export interface FactionDef {
   colorGlow: string;
   traitTitle: string;
   traitDescription: string;
+  personality: AiPersonalityProfile;
   units: Record<Era, UnitBlueprint[]>;
 }
 
@@ -143,6 +184,10 @@ export interface CityData {
   activeWonder?: ActiveWonderProject | null;
   isCapital: boolean;
   originalOwner?: FactionId | null;
+  cityFocus?: CityFocus;
+  lockedCitizenKeys?: string[];
+  workedTileKeys?: string[];
+  purchasedTileKeys?: string[];
 }
 
 export type RuinRewardType =
@@ -168,7 +213,14 @@ export interface RogueCampData {
   lastSpawnTurn: number;
 }
 
-export type PromotionId = 'battle_hardened' | 'iron_guard' | 'pathfinder';
+export type PromotionId =
+  | 'battle_hardened'
+  | 'iron_guard'
+  | 'pathfinder'
+  | 'cover'
+  | 'shock'
+  | 'accuracy'
+  | 'medic';
 
 export interface HexTile {
   col: number;
@@ -184,6 +236,7 @@ export interface HexTile {
   wonderId?: WonderId | null;
   hasRuin?: boolean;
   rogueCamp?: RogueCampData | null;
+  resource?: ResourceId | null;
   seed: number;
 }
 
@@ -276,6 +329,11 @@ export interface FactionState {
   ascensionCityId: string | null;
   ascensionProgress: number;
   ascensionCompleted: boolean;
+  goldenAgePoints?: number;
+  goldenAgeTurns?: number;
+  warmongerPenalty?: number;
+  denouncedBy?: FactionId[];
+  coalitionWith?: FactionId[];
 }
 
 export interface AbyssalRiftPortal {
@@ -303,7 +361,9 @@ export type GlobalAnnouncementKind =
   | 'wonder_refund'
   | 'crisis_erupted'
   | 'rift_sealed'
-  | 'crisis_resolved';
+  | 'crisis_resolved'
+  | 'denouncement'
+  | 'coalition_formed';
 
 export interface GlobalAnnouncement {
   id: string;
@@ -381,4 +441,23 @@ export interface GameStats {
   techsUnlocked: number;
   finalScore: number;
   finalEra: Era;
+}
+
+export interface WorldState {
+  turn: number;
+  seedCode: string;
+  difficulty?: DifficultyTier;
+  playerFaction: FactionId;
+  aiFactions: [FactionId, FactionId];
+  grid: HexTile[][];
+  cities: CityData[];
+  units: UnitInstance[];
+  tradeRoutes: TradeRoute[];
+  wonders: CompletedWonderRecord[];
+  crisis: EndgameCrisisState;
+  factions: Record<FactionId, FactionState>;
+  visibility: Partial<Record<FactionId, VisibilityState[][]>>;
+  diplomacy: Record<string, DiplomacyRelation>;
+  victoryResult: VictoryOutcome | null;
+  sandboxContinued: boolean;
 }

@@ -1,5 +1,5 @@
 import { soundEffects } from '../utils/soundEffects';
-import { AttackVisualType } from './types';
+import { AttackVisualType, UnitSlot } from './types';
 
 class SoundEngine {
   public get muted(): boolean {
@@ -14,8 +14,12 @@ class SoundEngine {
     soundEffects.playUiClick();
   }
 
-  public playMarch() {
-    soundEffects.playUnitFootsteps();
+  public playTurnStart() {
+    soundEffects.playTurnStartChime();
+  }
+
+  public playMarch(slot?: UnitSlot) {
+    soundEffects.playUnitFootsteps(slot);
   }
 
   public playCoins() {
@@ -26,12 +30,20 @@ class SoundEngine {
     soundEffects.playAttackImpact(visual);
   }
 
+  public playConstructionComplete() {
+    soundEffects.playConstructionCompleteFanfare();
+  }
+
   public playTechResearched() {
     soundEffects.playTechResearchedFanfare();
   }
 
   public playEraHorn() {
     soundEffects.playWarHornAlert();
+  }
+
+  public playWarDeclaration() {
+    soundEffects.playWarDeclarationHorn();
   }
 
   public playCityCapture() {

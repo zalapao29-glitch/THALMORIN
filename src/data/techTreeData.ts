@@ -4,8 +4,43 @@ import {
   FactionId,
   TechRow,
   UnitBlueprint,
+  UnitProgressionTier,
   UnitSlot,
 } from '../game/types';
+
+export interface UnitProgressionTierDef {
+  tier: UnitProgressionTier;
+  roman: 'I' | 'II' | 'III';
+  label: string;
+  techErasLabel: string;
+}
+
+export const UNIT_PROGRESSION_TIERS: Record<UnitProgressionTier, UnitProgressionTierDef> = {
+  1: {
+    tier: 1,
+    roman: 'I',
+    label: 'Ancient / Feudal',
+    techErasLabel: 'Era I',
+  },
+  2: {
+    tier: 2,
+    roman: 'II',
+    label: 'Arcane / Steel',
+    techErasLabel: 'Eras II–III',
+  },
+  3: {
+    tier: 3,
+    roman: 'III',
+    label: 'Mythic / Industrial',
+    techErasLabel: 'Eras IV–V',
+  },
+};
+
+export function getUnitProgressionTier(era: Era): UnitProgressionTierDef {
+  if (era <= 1) return UNIT_PROGRESSION_TIERS[1];
+  if (era <= 3) return UNIT_PROGRESSION_TIERS[2];
+  return UNIT_PROGRESSION_TIERS[3];
+}
 
 export interface CityBuildingDef {
   id: CityBuildingId;

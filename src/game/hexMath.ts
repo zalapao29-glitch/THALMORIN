@@ -76,7 +76,7 @@ export function isMovementTrespass(
     return null;
   }
   const rel = diplomacy[getDiplomacyKey(unit.factionId, tileOwner)];
-  if (rel && rel.status === 'peace' && !rel.openBorders) {
+  if (!rel || (rel.status === 'peace' && !rel.openBorders)) {
     return tileOwner;
   }
   return null;
@@ -183,9 +183,9 @@ export function getTerrainDefenseBonus(terrain: HexTile['terrain']): number {
     case 'forest':
       return 5;
     case 'marsh':
-      return 3;
+      return 0;
     case 'mountain':
-      return 8;
+      return 6;
     case 'city':
       return 7;
     case 'water':
@@ -199,18 +199,50 @@ export function getTerrainDefenseBonus(terrain: HexTile['terrain']): number {
 export function getTerrainDefensePct(terrain: HexTile['terrain']): number {
   switch (terrain) {
     case 'forest':
-      return 20;
+      return 25;
     case 'mountain':
-      return 35;
+      return 25;
     case 'city':
       return 25;
     case 'marsh':
-      return 10;
+      return -15;
     case 'water':
     case 'plains':
     default:
       return 0;
   }
+}
+
+export function isHexOccupiedByMilitary(
+  units: UnitInstance[],
+  col: number,
+  row: number,
+  excludeUnitId?: string
+): boolean {
+  return units.some(
+    (u) =>
+      u.hp > 0 &&
+      u.id !== excludeUnitId &&
+      !isCivilianUnit(u) &&
+      u.col === col &&
+      u.row === row
+  );
+}
+
+export function getEnemyZocHexes(
+  unit: UnitInstance,
+  units: UnitInstance[],
+  diplomacy?: Record<string, DiplomacyRelation>
+): Set<string> {
+  const zoc = new Set<string>();
+  for (const u of units) {
+    if (u.hp <= 0 || isCivilianUnit(u) || u.attack <= 0) continue;
+    if (!areUnitsHostile(diplomacy, unit, u)) continue;
+    for (const nb of getNeighbors(u.col, u.row)) {
+      zoc.add(hexKey(nb.col, nb.row));
+    }
+  }
+  return zoc;
 }
 
 export function getUnitMoveCost(
@@ -299,7 +331,7 @@ export function getUnitMoveCost(
   return 1;
 }
 
-export function getReachableHexes(
+export function getReachableHexesWithMeta(
   unit: UnitInstance,
   era: Era,
   grid: HexTile[][],
@@ -309,9 +341,10 @@ export function getReachableHexes(
   diplomacy?: Record<string, DiplomacyRelation>,
   rifts?: AbyssalRiftPortal[],
   allowTrespass = false
-): Map<string, number> {
+): { reachable: Map<string, number>; zocStopKeys: Set<string> } {
   const result = new Map<string, number>();
-  if (unit.movesLeft <= 0 || unit.rooted) return result;
+  const zocStopKeys = new Set<string>();
+  if (unit.movesLeft <= 0 || unit.rooted) return { reachable: result, zocStopKeys };
 
   const isCiv = isCivilianUnit(unit);
   const isTrader = isTraderUnit(unit);
@@ -360,7 +393,9 @@ export function getReachableHexes(
     }
   }
 
-  // Dijkstra for movement points (supports 0.5 road steps)
+  const enemyZocHexes = getEnemyZocHexes(unit, units, diplomacy);
+
+  // Dijkstra for movement points (supports 0.5 road steps & Zone of Control)
   const bestCost = new Map<string, number>();
   const startKey = hexKey(unit.col, unit.row);
   bestCost.set(startKey, 0);
@@ -374,6 +409,7 @@ export function getReachableHexes(
     const curr = queue.shift()!;
     const cKey = hexKey(curr.col, curr.row);
     if (curr.cost > (bestCost.get(cKey) ?? Infinity)) continue;
+    const currInEnemyZoc = enemyZocHexes.has(cKey);
 
     for (const nb of getNeighbors(curr.col, curr.row)) {
       const nKey = hexKey(nb.col, nb.row);
@@ -405,24 +441,59 @@ export function getReachableHexes(
       const stepCost = getUnitMoveCost(tile, unit, era, researchedTechIds, grid);
       if (!Number.isFinite(stepCost)) continue;
 
-      const nextCost = Math.round((curr.cost + stepCost) * 100) / 100;
+      const rawNextCost = Math.round((curr.cost + stepCost) * 100) / 100;
       const canStepOne = curr.cost === 0 && unit.movesLeft === unit.move && Number.isFinite(stepCost);
-      if (nextCost > unit.movesLeft + 1e-6 && !canStepOne) continue;
+      if (rawNextCost > unit.movesLeft + 1e-6 && !canStepOne) continue;
+
+      // Zone of Control: moving from a tile adjacent to a hostile military unit to another
+      // tile adjacent to a hostile military unit immediately expends all remaining movement.
+      const nextInEnemyZoc = enemyZocHexes.has(nKey);
+      const zocLocked = currInEnemyZoc && nextInEnemyZoc;
+      const nextCost = zocLocked ? Math.max(rawNextCost, unit.movesLeft) : rawNextCost;
 
       if (nextCost < (bestCost.get(nKey) ?? Infinity)) {
         bestCost.set(nKey, nextCost);
         if (!occupiedByFriend.has(nKey)) {
           result.set(nKey, nextCost);
+          if (zocLocked) {
+            zocStopKeys.add(nKey);
+          } else {
+            zocStopKeys.delete(nKey);
+          }
         }
-        // Moving onto a neutral city, plundering a hostile trader, or trespassing stops further traversal
-        if (!neutralCitySet.has(nKey) && !isPlunderTarget && !isTrespassHex) {
+        // Moving onto a neutral city, plundering a hostile trader, trespassing, or triggering ZoC stops traversal
+        if (!neutralCitySet.has(nKey) && !isPlunderTarget && !isTrespassHex && !zocLocked) {
           queue.push({ col: nb.col, row: nb.row, cost: nextCost });
         }
       }
     }
   }
 
-  return result;
+  return { reachable: result, zocStopKeys };
+}
+
+export function getReachableHexes(
+  unit: UnitInstance,
+  era: Era,
+  grid: HexTile[][],
+  units: UnitInstance[],
+  cities: CityData[],
+  researchedTechIds?: string[],
+  diplomacy?: Record<string, DiplomacyRelation>,
+  rifts?: AbyssalRiftPortal[],
+  allowTrespass = false
+): Map<string, number> {
+  return getReachableHexesWithMeta(
+    unit,
+    era,
+    grid,
+    units,
+    cities,
+    researchedTechIds,
+    diplomacy,
+    rifts,
+    allowTrespass
+  ).reachable;
 }
 
 export function getAttackableTargets(
