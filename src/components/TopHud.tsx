@@ -1,20 +1,27 @@
-import { BookOpen, Coins, Compass, FlaskConical, Handshake, RotateCcw, Save, Trophy, Volume2, VolumeX } from 'lucide-react';
+import { BookOpen, Coins, Compass, Crown, FlaskConical, Handshake, Hourglass, Landmark, RotateCcw, Save, Trophy, Volume2, VolumeX } from 'lucide-react';
+import { getDifficultyConfig } from '../data/difficulty';
+import { DOCTRINES, getDoctrineTierForEra } from '../data/doctrines';
 import { getResolvedTechNode } from '../data/techTreeData';
 import { ERA_NAMES, ERA_ROMAN, FACTIONS } from '../game/factions';
-import { FactionState } from '../game/types';
+import { DifficultyTier, FactionState } from '../game/types';
 
 interface TopHudProps {
   turn: number;
   seedCode: string;
+  difficulty?: DifficultyTier;
   playerState: FactionState;
   goldIncome: number;
   scienceIncome: number;
   activeWarsCount: number;
   discoveredRivalsCount: number;
+  wondersBuiltCount: number;
+  activeWondersCount: number;
   muted: boolean;
   isAiTurn: boolean;
   onToggleMute: () => void;
   onOpenResearch: () => void;
+  onOpenDoctrine: () => void;
+  onOpenWonders: () => void;
   onOpenDiplomacy: () => void;
   onOpenRankings: () => void;
   onOpenSaveLoad: () => void;
@@ -25,15 +32,20 @@ interface TopHudProps {
 export function TopHud({
   turn,
   seedCode,
+  difficulty,
   playerState,
   goldIncome,
   scienceIncome,
   activeWarsCount,
   discoveredRivalsCount,
+  wondersBuiltCount,
+  activeWondersCount,
   muted,
   isAiTurn,
   onToggleMute,
   onOpenResearch,
+  onOpenDoctrine,
+  onOpenWonders,
   onOpenDiplomacy,
   onOpenRankings,
   onOpenSaveLoad,
@@ -41,6 +53,7 @@ export function TopHud({
   onNewCampaign,
 }: TopHudProps) {
   const faction = FACTIONS[playerState.id];
+  const diffCfg = getDifficultyConfig(difficulty);
   const activeNode = playerState.activeTechId
     ? getResolvedTechNode(playerState.activeTechId, playerState.id)
     : null;
@@ -48,36 +61,118 @@ export function TopHud({
     ? Math.min(100, Math.round((playerState.activeTechProgress / activeNode.scienceCost) * 100))
     : 0;
   const allResearched = playerState.researchedTechIds.length >= 35;
+  const doctrineReady = playerState.era >= 2 && playerState.doctrine === null;
+  const activeDoctrine = playerState.doctrine ? DOCTRINES[playerState.doctrine] : null;
+  const activeDoctrineTier = playerState.doctrine ? getDoctrineTierForEra(playerState.era) : 0;
+  const tierRoman =
+    activeDoctrineTier === 3 ? 'III' : activeDoctrineTier === 2 ? 'II' : activeDoctrineTier === 1 ? 'I' : '';
 
   return (
-    <header className="relative w-full shrink-0 iron-panel border-x-0 border-t-0 border-b-2 border-b-[#785e30] px-2.5 py-1.5 md:py-0 md:h-14 md:px-5 flex flex-wrap md:flex-nowrap items-center justify-between gap-x-3 gap-y-1.5 z-20 select-none">
+    <header className="relative w-full shrink-0 iron-panel border-x-0 border-t-0 border-b-2 border-b-[#785e30] px-2.5 py-1.5 xl:py-0 xl:h-14 xl:px-5 flex flex-wrap xl:flex-nowrap items-center justify-between gap-x-3 gap-y-1.5 z-20 select-none">
       {/* Subtle bronze filigree hairline */}
       <div className="pointer-events-none absolute inset-x-0 bottom-0.5 h-px bg-gradient-to-r from-transparent via-[#e2be73]/45 to-transparent" />
 
       {/* Left: Brand & Faction Banner */}
-      <div className="order-1 flex items-center gap-2 sm:gap-3 min-w-0">
-        <span className="font-display font-extrabold text-sm sm:text-base md:text-lg tracking-[0.14em] md:tracking-[0.16em] text-[#f0d699] drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] whitespace-nowrap shrink-0">
+      <div className="order-1 flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 xl:flex-initial">
+        <span className="font-display font-extrabold text-sm sm:text-base xl:text-lg tracking-[0.14em] xl:tracking-[0.16em] text-[#f0d699] drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] whitespace-nowrap shrink-0">
           THALMORIN
         </span>
 
         <div className="h-4 sm:h-5 w-px bg-[#594726] shrink-0" />
 
-        <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
           <span
             className="w-3 h-3 sm:w-3.5 sm:h-3.5 rounded-xs shrink-0 border border-[#c59b49]/70"
             style={{ backgroundColor: faction.color }}
           />
-          <span className="font-display text-xs sm:text-sm font-bold tracking-wide text-[#f3ecdd] truncate max-w-[100px] sm:max-w-none">
+          <span className="font-display text-xs sm:text-sm font-bold tracking-wide text-[#f3ecdd] truncate max-w-[95px] sm:max-w-[165px] xl:max-w-[140px] 2xl:max-w-none">
             {faction.name}
           </span>
           <span className="md:hidden font-display text-[11px] font-bold text-[#e2be73] whitespace-nowrap shrink-0">
             · Era {ERA_ROMAN[playerState.era]}
           </span>
+          <span
+            className="hidden sm:inline font-display text-[11px] font-bold tracking-wide whitespace-nowrap shrink-0"
+            style={{ color: diffCfg.accentHex }}
+            title={`${diffCfg.name} Difficulty (AI ${diffCfg.aiYieldPct}% Yields${
+              diffCfg.aiCombatPct > 0 ? `, +${diffCfg.aiCombatPct}% Combat` : ''
+            })`}
+          >
+            · {diffCfg.name}
+          </span>
         </div>
       </div>
 
-      {/* Utility Controls (Row 1 right on mobile, far right on desktop) */}
-      <div className="order-2 md:order-4 flex items-center gap-1.5 sm:gap-2 shrink-0">
+      {/* Utility Controls (Row 1 right below xl, far right on xl+) */}
+      <div className="order-2 xl:order-4 flex items-center justify-end gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenDoctrine}
+          title={
+            doctrineReady
+              ? 'Era II Reached! Choose your permanent Kingdom Doctrine'
+              : activeDoctrine
+              ? `${activeDoctrine.name} (Tier ${tierRoman})`
+              : 'Doctrines & Ideologies (Unlocks in Era II)'
+          }
+          aria-label="Open Doctrines"
+          style={
+            activeDoctrine
+              ? {
+                  borderColor: activeDoctrine.borderHex,
+                  backgroundColor: activeDoctrine.surfaceHex,
+                  color: activeDoctrine.accentHex,
+                }
+              : undefined
+          }
+          className={`inline-flex items-center justify-center gap-1.5 min-w-[38px] min-h-[38px] sm:min-h-[36px] px-2 sm:px-2.5 py-1.5 rounded-xs border text-xs transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            doctrineReady
+              ? 'border-[#f5d78e] bg-gradient-to-b from-[#d9b25f] to-[#9b7123] text-[#0c0f14] font-bold shadow-[0_0_14px_rgba(226,190,115,0.45)] hover:brightness-110'
+              : activeDoctrine
+              ? 'hover:brightness-115'
+              : 'border-[#594726] bg-[#13171f] text-[#9ca3af] hover:border-[#c59b49] hover:text-white'
+          }`}
+        >
+          <Crown
+            className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0"
+            style={
+              doctrineReady
+                ? { color: '#0c0f14' }
+                : activeDoctrine
+                ? { color: activeDoctrine.accentHex }
+                : { color: '#b8a98a' }
+            }
+          />
+          <span className="hidden sm:inline font-display text-[11px] uppercase tracking-wider">
+            {doctrineReady ? 'Doctrine!' : activeDoctrine ? activeDoctrine.name.split(' ')[0] : 'Doctrine'}
+          </span>
+          {activeDoctrine && tierRoman && (
+            <span className="font-mono-num px-1 py-0.5 rounded-xs text-[10px] font-bold leading-none bg-[#0b0e14]/80 border border-current/30">
+              {tierRoman}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenWonders}
+          title={`World Wonders (${wondersBuiltCount}/5 claimed${activeWondersCount > 0 ? ` · ${activeWondersCount} in progress` : ''})`}
+          aria-label="Open World Wonders"
+          className={`inline-flex items-center justify-center gap-1.5 min-w-[38px] min-h-[38px] sm:min-h-[36px] px-2 sm:px-2.5 py-1.5 rounded-xs border text-xs transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            activeWondersCount > 0
+              ? 'border-[#e2be73] bg-[#211b10] text-[#f5d78e] hover:brightness-115'
+              : 'border-[#594726] bg-[#13171f] text-[#d6cbb3] hover:border-[#c59b49] hover:text-white'
+          }`}
+        >
+          <Landmark className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#e2be73] shrink-0" />
+          <span className="hidden lg:inline font-display text-[11px] uppercase tracking-wider">
+            Wonders
+          </span>
+          <span className="font-mono-num px-1 py-0.5 rounded-xs text-[10px] font-bold leading-none bg-[#0b0e14]/80 border border-[#594726] text-[#f4d791]">
+            {wondersBuiltCount}/5
+          </span>
+        </button>
+
         <button
           type="button"
           onClick={onOpenRankings}
@@ -176,17 +271,18 @@ export function TopHud({
         </button>
       </div>
 
-      {/* Mobile Row 2: Resources + Tech Tree CTA */}
-      <div className="order-3 w-full flex items-center justify-between gap-2 md:contents">
+      {/* Row 2 below xl: Resources + Tech Tree CTA */}
+      <div className="order-3 w-full flex items-center justify-between gap-2 xl:contents">
         {/* Center: Turn, Gold, Science, Era */}
-        <div className="md:order-2 flex-1 md:flex-initial flex items-center justify-between sm:justify-center gap-2 sm:gap-3.5 md:gap-4 text-xs md:text-sm filigree-inset px-2.5 py-1.5 md:px-4 md:py-1.5 rounded-xs min-w-0">
-          <div className="flex items-center gap-1 sm:gap-1.5 whitespace-nowrap">
-            <span className="font-display text-[#b8a98a] text-[10px] sm:text-[11px] uppercase tracking-wider">
-              <span className="sm:hidden">T</span>
-              <span className="hidden sm:inline">Turn</span>
-            </span>
-            <span className="font-mono-num font-semibold text-[#f3ecdd] text-xs sm:text-sm">
-              {turn}
+        <div className="xl:order-2 flex-1 xl:flex-initial flex items-center justify-between sm:justify-center gap-2 sm:gap-3 xl:gap-3.5 text-xs md:text-sm filigree-inset px-2.5 py-1.5 xl:px-3.5 xl:py-1.5 rounded-xs min-w-0">
+          <div
+            className="flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            title={`Campaign Turn ${turn}`}
+          >
+            <Hourglass className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#e2be73] shrink-0" />
+            <span className="font-display font-bold text-[#e2be73] text-[11px] sm:text-xs uppercase tracking-wider">
+              TURN{' '}
+              <span className="font-mono-num text-[#f3ecdd] text-xs sm:text-sm">{turn}</span>
             </span>
           </div>
 
@@ -232,7 +328,7 @@ export function TopHud({
         </div>
 
         {/* Tech Tree CTA with Active Progress */}
-        <div className="md:order-3 shrink-0">
+        <div className="xl:order-3 shrink-0">
           <button
             type="button"
             onClick={onOpenResearch}

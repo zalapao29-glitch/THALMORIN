@@ -1,5 +1,14 @@
+import { computeDoctrineBonuses } from '../data/doctrines';
 import { FACTION_UNIQUE_UNITS, getResolvedTechNode } from '../data/techTreeData';
-import { CityBuildingId, Era, FactionDef, FactionId, UnitBlueprint, UnitSlot } from './types';
+import {
+  CityBuildingId,
+  DoctrineId,
+  Era,
+  FactionDef,
+  FactionId,
+  UnitBlueprint,
+  UnitSlot,
+} from './types';
 
 export const ERA_NAMES: Record<Era, string> = {
   1: 'Age of Iron',
@@ -95,7 +104,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     name: 'The Terran Empire',
     subtitle: 'Tech & War Machines',
     color: '#3b82f6',
-    colorSoft: 'rgba(59, 130, 246, 0.22)',
+    colorSoft: 'rgba(59, 130, 246, 0.15)',
     colorGlow: '#60a5fa',
     traitTitle: 'Imperial Treasury',
     traitDescription: '+15% Gold income from all cities.',
@@ -262,7 +271,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     name: 'Sylvan Pact',
     subtitle: 'Pure Arcane & Nature',
     color: '#10b981',
-    colorSoft: 'rgba(16, 185, 129, 0.22)',
+    colorSoft: 'rgba(16, 185, 129, 0.15)',
     colorGlow: '#34d399',
     traitTitle: 'Canopy Mastery',
     traitDescription: 'No Forest movement penalty; +20% Ranged attack.',
@@ -433,7 +442,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     name: 'The Devourer Hive',
     subtitle: 'Bio-Swarm & Mutation',
     color: '#a855f7',
-    colorSoft: 'rgba(168, 85, 247, 0.22)',
+    colorSoft: 'rgba(168, 85, 247, 0.15)',
     colorGlow: '#c084fc',
     traitTitle: 'Rapid Swarm',
     traitDescription: 'Units heal +15 HP at turn start and cost 20% less.',
@@ -602,7 +611,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     name: 'Ironforge Dwarves',
     subtitle: 'Rune Engineering',
     color: '#f59e0b',
-    colorSoft: 'rgba(245, 158, 11, 0.22)',
+    colorSoft: 'rgba(245, 158, 11, 0.15)',
     colorGlow: '#fbbf24',
     traitTitle: 'Mountain Bastion',
     traitDescription: '+25% Defense; traverse Mountains without penalty.',
@@ -772,7 +781,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     name: 'Dread Legion',
     subtitle: 'Dark Necromancy',
     color: '#14b8a6',
-    colorSoft: 'rgba(20, 184, 166, 0.22)',
+    colorSoft: 'rgba(20, 184, 166, 0.15)',
     colorGlow: '#2dd4bf',
     traitTitle: 'Soul Harvest',
     traitDescription: 'Killing an enemy unit raises an Undead Minion on that hex.',
@@ -944,7 +953,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     name: 'Ember Dominion',
     subtitle: 'Divine Bloodline',
     color: '#ef4444',
-    colorSoft: 'rgba(239, 68, 68, 0.22)',
+    colorSoft: 'rgba(239, 68, 68, 0.15)',
     colorGlow: '#f87171',
     traitTitle: 'Apex Bloodline',
     traitDescription: 'Units cost +40% Gold, gain +50% HP/Attack, ignore terrain Era 3+.',
@@ -1217,7 +1226,9 @@ export function computeTechBonuses(
 function applyFactionPassiveModifiers(
   factionId: FactionId,
   raw: UnitBlueprint,
-  researchedTechIds?: string[]
+  researchedTechIds?: string[],
+  doctrine?: DoctrineId | null,
+  factionEra: Era = 1
 ): UnitBlueprint {
   let maxHp = raw.maxHp;
   let attack = raw.attack;
@@ -1267,6 +1278,22 @@ function applyFactionPassiveModifiers(
     }
   }
 
+  if (doctrine && factionEra >= 2 && !raw.isCivilian) {
+    const docBonuses = computeDoctrineBonuses(doctrine, factionEra);
+    if (docBonuses.unitAtkPct > 0) {
+      attack = Math.round(attack * (1 + docBonuses.unitAtkPct / 100));
+    }
+    if (docBonuses.rangedArcaneAtkPct > 0 && (raw.isRanged || raw.attackVisual === 'arcane')) {
+      attack = Math.round(attack * (1 + docBonuses.rangedArcaneAtkPct / 100));
+    }
+    if (docBonuses.unitDefBonus > 0) {
+      defense += docBonuses.unitDefBonus;
+    }
+    if (docBonuses.unitMoveBonus > 0) {
+      move += docBonuses.unitMoveBonus;
+    }
+  }
+
   return {
     ...raw,
     maxHp,
@@ -1284,14 +1311,19 @@ function applyFactionPassiveModifiers(
 export function getEraBlueprints(
   factionId: FactionId,
   era: Era,
-  researchedTechIds?: string[]
+  researchedTechIds?: string[],
+  doctrine?: DoctrineId | null,
+  factionEra: Era = era
 ): UnitBlueprint[] {
   return FACTIONS[factionId].units[era].map((raw) =>
-    applyFactionPassiveModifiers(factionId, raw, researchedTechIds)
+    applyFactionPassiveModifiers(factionId, raw, researchedTechIds, doctrine, factionEra)
   );
 }
 
-export const CIVILIAN_BLUEPRINTS: Record<'settler' | 'builder', UnitBlueprint> = {
+export const CIVILIAN_BLUEPRINTS: Record<
+  'settler' | 'builder' | 'caravan' | 'trade_ship',
+  UnitBlueprint
+> = {
   settler: {
     slot: 'settler',
     name: 'Settler',
@@ -1323,6 +1355,40 @@ export const CIVILIAN_BLUEPRINTS: Record<'settler' | 'builder', UnitBlueprint> =
     attackVisual: 'sword',
     silhouette: 'civilian_builder',
   },
+  caravan: {
+    slot: 'caravan',
+    name: 'Caravan',
+    roleLabel: 'Land Trader (Range 6)',
+    isRanged: false,
+    isCivilian: true,
+    tradeRange: 6,
+    tradeYieldMult: 1.0,
+    maxHp: 50,
+    attack: 0,
+    defense: 4,
+    range: 0,
+    move: 2,
+    cost: 65,
+    attackVisual: 'sword',
+    silhouette: 'civilian_caravan',
+  },
+  trade_ship: {
+    slot: 'trade_ship',
+    name: 'Trade Ship',
+    roleLabel: 'Naval Trader (Range 10 · 1.5x Yield)',
+    isRanged: false,
+    isCivilian: true,
+    tradeRange: 10,
+    tradeYieldMult: 1.5,
+    maxHp: 60,
+    attack: 0,
+    defense: 5,
+    range: 0,
+    move: 3,
+    cost: 90,
+    attackVisual: 'sword',
+    silhouette: 'civilian_tradeship',
+  },
 };
 
 /**
@@ -1332,9 +1398,16 @@ export function getEffectiveBlueprint(
   factionId: FactionId,
   era: Era,
   slot: UnitSlot,
-  researchedTechIds?: string[]
+  researchedTechIds?: string[],
+  doctrine?: DoctrineId | null,
+  factionEra: Era = era
 ): UnitBlueprint {
-  if (slot === 'settler' || slot === 'builder') {
+  if (
+    slot === 'settler' ||
+    slot === 'builder' ||
+    slot === 'caravan' ||
+    slot === 'trade_ship'
+  ) {
     return CIVILIAN_BLUEPRINTS[slot];
   }
 
@@ -1342,7 +1415,9 @@ export function getEffectiveBlueprint(
     return applyFactionPassiveModifiers(
       factionId,
       FACTION_UNIQUE_UNITS[factionId],
-      researchedTechIds
+      researchedTechIds,
+      doctrine,
+      factionEra
     );
   }
 
@@ -1354,5 +1429,5 @@ export function getEffectiveBlueprint(
       ? roster.find((u) => !u.isRanged) ?? roster[0]
       : roster.find((u) => u.isRanged) ?? roster[roster.length - 1]);
 
-  return applyFactionPassiveModifiers(factionId, raw, researchedTechIds);
+  return applyFactionPassiveModifiers(factionId, raw, researchedTechIds, doctrine, factionEra);
 }

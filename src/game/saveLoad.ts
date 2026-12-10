@@ -1,6 +1,6 @@
 import { FACTIONS } from './factions';
 import { WorldState } from './engine';
-import { Era, FactionId } from './types';
+import { DifficultyTier, Era, FactionId } from './types';
 
 const AUTO_SAVE_KEY = 'thalmorin_autosave_v1';
 const MANUAL_SAVES_KEY = 'thalmorin_manual_saves_v1';
@@ -15,6 +15,7 @@ export interface SaveMetadata {
   turn: number;
   seedCode: string;
   citiesCount: number;
+  difficulty?: DifficultyTier;
   savedAt: number;
 }
 
@@ -37,6 +38,7 @@ function buildMeta(world: WorldState, slotId: string, label: string): SaveMetada
     turn: world.turn,
     seedCode: world.seedCode,
     citiesCount,
+    difficulty: world.difficulty ?? 'knight',
     savedAt: Date.now(),
   };
 }

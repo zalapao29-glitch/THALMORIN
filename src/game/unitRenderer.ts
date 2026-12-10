@@ -19,7 +19,23 @@ export function drawUnitToken(
   isPortrait = false
 ) {
   const faction = FACTIONS[unit.factionId];
-  const bp: UnitBlueprint = unit.isRogue
+  const bp: UnitBlueprint = unit.isVoid
+    ? {
+        slot: unit.voidTier === 'dreadlord' ? 'ranged' : 'melee',
+        name: unit.voidTier === 'dreadlord' ? 'Abyssal Dreadlord' : 'Void Fiend',
+        roleLabel: unit.voidTier === 'dreadlord' ? 'Abyssal Sovereign' : 'Rift Ravager',
+        isRanged: unit.voidTier === 'dreadlord',
+        maxHp: unit.maxHp,
+        attack: unit.attack,
+        defense: unit.defense,
+        range: unit.range,
+        move: unit.move,
+        cost: 0,
+        flying: unit.voidTier === 'dreadlord',
+        attackVisual: unit.voidTier === 'dreadlord' ? 'fire' : 'necrotic',
+        silhouette: unit.voidTier === 'dreadlord' ? 'void_dreadlord' : 'void_fiend',
+      }
+    : unit.isRogue
     ? {
         slot: 'melee',
         name: 'Rogue Bandit',
@@ -35,9 +51,13 @@ export function drawUnitToken(
         silhouette: 'rogue_bandit',
       }
     : getEffectiveBlueprint(unit.factionId, era, unit.slot);
-  const unitColor = unit.isRogue ? '#dc2626' : faction.color;
-  const unitGlow = unit.isRogue ? '#f87171' : faction.colorGlow;
-  const unitSoft = unit.isRogue ? 'rgba(220, 38, 38, 0.34)' : faction.colorSoft;
+  const unitColor = unit.isVoid ? '#a855f7' : unit.isRogue ? '#dc2626' : faction.color;
+  const unitGlow = unit.isVoid ? '#f0abfc' : unit.isRogue ? '#f87171' : faction.colorGlow;
+  const unitSoft = unit.isVoid
+    ? 'rgba(168, 85, 247, 0.42)'
+    : unit.isRogue
+    ? 'rgba(220, 38, 38, 0.34)'
+    : faction.colorSoft;
 
   ctx.save();
   ctx.translate(x, y);
@@ -61,8 +81,14 @@ export function drawUnitToken(
   ctx.save();
   ctx.translate(0, 12);
   const discGrad = ctx.createRadialGradient(-4, -2, 2, 0, 0, 19);
-  discGrad.addColorStop(0, unit.isRogue ? '#3f1515' : bp.isUnique ? '#6b5630' : '#46505e');
-  discGrad.addColorStop(0.65, unit.isRogue ? '#1e0b0b' : bp.isUnique ? '#2e2414' : '#1d232d');
+  discGrad.addColorStop(
+    0,
+    unit.isVoid ? '#3b0764' : unit.isRogue ? '#3f1515' : bp.isUnique ? '#6b5630' : '#46505e'
+  );
+  discGrad.addColorStop(
+    0.65,
+    unit.isVoid ? '#1e0536' : unit.isRogue ? '#1e0b0b' : bp.isUnique ? '#2e2414' : '#1d232d'
+  );
   discGrad.addColorStop(1, '#090b10');
   ctx.fillStyle = discGrad;
   ctx.beginPath();
@@ -137,7 +163,9 @@ export function drawUnitToken(
       unitGlow,
       timeMs,
       unit.isMinion,
-      unit.isRogue
+      unit.isRogue,
+      unit.isVoid,
+      unit.voidTier === 'dreadlord'
     );
   }
   ctx.restore();
@@ -200,19 +228,41 @@ export function drawUnitToken(
     ctx.fillStyle = 'rgba(255,255,255,0.22)';
     ctx.fillRect(bx, by, barW * hpRatio, 1.4);
 
-    // 8. Era Roman Crest (or Star for Unique Champions / ! for Rogue Bandits) on Baseplate Left
-    ctx.fillStyle = unit.isRogue ? '#330b0b' : bp.isUnique ? '#2b200e' : '#0f141c';
-    ctx.strokeStyle = unit.isRogue ? '#ef4444' : bp.isUnique ? '#f5d78e' : '#8b7039';
+    // 8. Era Roman Crest (or Star for Unique Champions / ! for Rogue Bandits / V for Void) on Baseplate Left
+    ctx.fillStyle = unit.isVoid
+      ? '#260742'
+      : unit.isRogue
+      ? '#330b0b'
+      : bp.isUnique
+      ? '#2b200e'
+      : '#0f141c';
+    ctx.strokeStyle = unit.isVoid
+      ? '#c084fc'
+      : unit.isRogue
+      ? '#ef4444'
+      : bp.isUnique
+      ? '#f5d78e'
+      : '#8b7039';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.arc(-16.5, 10, 5.6, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = unit.isRogue ? '#fecaca' : bp.isUnique ? '#fef08a' : '#f0dec0';
+    ctx.fillStyle = unit.isVoid
+      ? '#f5d0fe'
+      : unit.isRogue
+      ? '#fecaca'
+      : bp.isUnique
+      ? '#fef08a'
+      : '#f0dec0';
     ctx.font = 'bold 6.5px "Cinzel", serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const crestLabel = unit.isRogue
+    const crestLabel = unit.isVoid
+      ? unit.voidTier === 'dreadlord'
+        ? 'Ω'
+        : 'V'
+      : unit.isRogue
       ? '!'
       : unit.isMinion
       ? 'M'
@@ -222,6 +272,10 @@ export function drawUnitToken(
       ? 'S'
       : unit.slot === 'builder'
       ? 'B'
+      : unit.slot === 'caravan'
+      ? 'C'
+      : unit.slot === 'trade_ship'
+      ? 'T'
       : ERA_ROMAN[era];
     ctx.fillText(crestLabel, -16.5, 10.5);
 
@@ -273,6 +327,29 @@ export function drawUnitToken(
       ctx.textBaseline = 'middle';
       ctx.fillText(chargeText, 0, py + pillH / 2 + 0.4);
       ctx.restore();
+    } else if (unit.activeTradeRouteId && !unit.isRogue) {
+      // 9c. Active Trade Route Badge
+      const isSea = unit.slot === 'trade_ship';
+      const label = 'ROUTE';
+      const pillW = 34;
+      const pillH = 11;
+      const px = -pillW / 2;
+      const py = by - pillH - 3.5;
+      ctx.save();
+      ctx.fillStyle = isSea ? 'rgba(10, 32, 48, 0.92)' : 'rgba(34, 24, 9, 0.92)';
+      ctx.strokeStyle = isSea ? '#38bdf8' : '#f5c85a';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(px, py, pillW, pillH, 2.5);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = isSea ? '#7dd3fc' : '#fde68a';
+      ctx.font = '700 6.8px "Cinzel", serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, 0, py + pillH / 2 + 0.4);
+      ctx.restore();
     }
 
     // 10. Rooted Vine Snare Indicator around baseplate
@@ -301,10 +378,17 @@ function drawMiniatureArtwork(
   glow: string,
   timeMs: number,
   isMinion?: boolean,
-  isRogue?: boolean
+  isRogue?: boolean,
+  isVoid?: boolean,
+  isDreadlord?: boolean
 ) {
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
+
+  if (isVoid) {
+    drawVoidDemon(ctx, Boolean(isDreadlord), timeMs);
+    return;
+  }
 
   if (isRogue) {
     drawRogueBandit(ctx, primary, glow);
@@ -322,6 +406,14 @@ function drawMiniatureArtwork(
   }
   if (bp.silhouette === 'civilian_builder') {
     drawBuilderArtisan(ctx, primary, glow);
+    return;
+  }
+  if (bp.silhouette === 'civilian_caravan') {
+    drawMerchantCaravan(ctx, primary, glow);
+    return;
+  }
+  if (bp.silhouette === 'civilian_tradeship') {
+    drawTradeShip(ctx, primary, glow, timeMs);
     return;
   }
 
@@ -2119,6 +2211,224 @@ function drawBuilderArtisan(ctx: CanvasRenderingContext2D, primary: string, glow
 }
 
 
+function drawMerchantCaravan(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.25;
+
+  // Rear merchant banner pole
+  ctx.strokeStyle = '#78350f';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-14, 4);
+  ctx.lineTo(-14, -24);
+  ctx.stroke();
+
+  ctx.fillStyle = primary;
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(-14, -23);
+  ctx.lineTo(-5, -19.5);
+  ctx.lineTo(-14, -16);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Heavy merchant timber cart bed
+  ctx.fillStyle = '#714423';
+  ctx.fillRect(-15, 0, 18, 6.5);
+  ctx.strokeRect(-15, 0, 18, 6.5);
+
+  // Stacked merchant crates, spice sacks & coin chest
+  ctx.fillStyle = '#b47438';
+  ctx.fillRect(-13, -8, 8, 8);
+  ctx.strokeRect(-13, -8, 8, 8);
+
+  ctx.fillStyle = '#d6a354';
+  ctx.fillRect(-5, -6, 6.5, 6);
+  ctx.strokeRect(-5, -6, 6.5, 6);
+
+  // Curved cloth merchant canopy over rear
+  ctx.fillStyle = '#efe5ce';
+  ctx.beginPath();
+  ctx.moveTo(-15, -5);
+  ctx.quadraticCurveTo(-8, -16, 1, -5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Faction color trim band across canopy
+  ctx.strokeStyle = primary;
+  ctx.lineWidth = 2.1;
+  ctx.beginPath();
+  ctx.moveTo(-8, -10.5);
+  ctx.lineTo(-8, -5);
+  ctx.stroke();
+
+  // Brass spoked cart wheels
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.2;
+  for (const wx of [-11, -1]) {
+    ctx.fillStyle = '#472b14';
+    ctx.beginPath();
+    ctx.arc(wx, 7.5, 4.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#f5c85a';
+    ctx.beginPath();
+    ctx.arc(wx, 7.5, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Hitch shafts connecting to pack mule
+  ctx.strokeStyle = '#6b4222';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(3, 2.5);
+  ctx.lineTo(10, 1);
+  ctx.stroke();
+
+  // Pack mule / beast of burden leading the caravan
+  ctx.fillStyle = '#7c5334';
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.15;
+  ctx.beginPath();
+  ctx.ellipse(12, 1, 6, 3.6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Mule legs
+  ctx.fillRect(8.5, 3.5, 2, 5.5);
+  ctx.fillRect(14, 3.5, 2, 5.5);
+
+  // Saddle pack with faction blanket
+  ctx.fillStyle = primary;
+  ctx.fillRect(9.5, -3.5, 5, 3.5);
+  ctx.strokeRect(9.5, -3.5, 5, 3.5);
+
+  // Mule neck & head + ears
+  ctx.fillStyle = '#7c5334';
+  ctx.beginPath();
+  ctx.moveTo(15, -0.5);
+  ctx.lineTo(19.5, -5.5);
+  ctx.lineTo(21, -3);
+  ctx.lineTo(16.5, 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Warm swinging golden lantern on wagon front
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(4, -5.5, 2.3, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawTradeShip(
+  ctx: CanvasRenderingContext2D,
+  primary: string,
+  glow: string,
+  timeMs: number
+) {
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.25;
+
+  // Water wake ripple under keel
+  const wake = Math.sin(timeMs * 0.004) * 0.8;
+  ctx.strokeStyle = 'rgba(186, 230, 253, 0.55)';
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.ellipse(0, 8.5, 19 + wake, 5.2, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Wooden caravel hull
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.25;
+  ctx.fillStyle = '#6b4222';
+  ctx.beginPath();
+  ctx.moveTo(-17, -1);
+  ctx.lineTo(-13, 8.5);
+  ctx.lineTo(12, 8.5);
+  ctx.lineTo(18, -3);
+  ctx.lineTo(12, -1);
+  ctx.lineTo(-12, -1);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Forecastle / Aft deck trim
+  ctx.fillStyle = '#9a683a';
+  ctx.fillRect(-15, -3.5, 7, 3);
+  ctx.strokeRect(-15, -3.5, 7, 3);
+
+  // Gold & cargo chests on deck
+  ctx.fillStyle = '#eab308';
+  ctx.fillRect(5, -3, 5, 2.8);
+  ctx.strokeRect(5, -3, 5, 2.8);
+
+  // Faction hull stripe
+  ctx.strokeStyle = primary;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-13, 3.5);
+  ctx.lineTo(13, 3.5);
+  ctx.stroke();
+
+  // Tall mainmast & bowsprit
+  ctx.strokeStyle = '#4a2c15';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(-1, 1);
+  ctx.lineTo(-1, -26);
+  ctx.moveTo(14, -1);
+  ctx.lineTo(22, -6);
+  ctx.stroke();
+
+  // Billowing square main sail
+  const billow = Math.sin(timeMs * 0.0035) * 1.4;
+  const sailGrad = ctx.createLinearGradient(-9, -22, 9, -4);
+  sailGrad.addColorStop(0, '#fcf6e6');
+  sailGrad.addColorStop(1, '#d8cba8');
+  ctx.fillStyle = sailGrad;
+  ctx.strokeStyle = '#090b0f';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(-10, -21);
+  ctx.lineTo(9, -21);
+  ctx.quadraticCurveTo(11 + billow, -12, 8, -4);
+  ctx.lineTo(-9, -4);
+  ctx.quadraticCurveTo(-7 + billow * 0.5, -12, -10, -21);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Faction diamond merchant emblem on sail
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.moveTo(0, -16.5);
+  ctx.lineTo(4.2, -12.5);
+  ctx.lineTo(0, -8.5);
+  ctx.lineTo(-4.2, -12.5);
+  ctx.closePath();
+  ctx.fill();
+
+  // Masthead pennant
+  const flap = Math.sin(timeMs * 0.007) * 1.8;
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.moveTo(-1, -26);
+  ctx.lineTo(-10, -23.5 + flap);
+  ctx.lineTo(-1, -21.5);
+  ctx.closePath();
+  ctx.fill();
+
+  // Glowing stern lantern
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(-15, -5.5, 2.1, 0, Math.PI * 2);
+  ctx.fill();
+}
+
 function drawPrimordialAvatar(ctx: CanvasRenderingContext2D, primary: string, glow: string) {
   drawDragonModel(ctx, primary, glow, 4, '#fef08a');
   ctx.strokeStyle = '#fef08a';
@@ -2183,4 +2493,130 @@ function drawRogueBandit(ctx: CanvasRenderingContext2D, primary: string, glow: s
   ctx.arc(-9, 1, 5.2, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
+}
+
+function drawVoidDemon(
+  ctx: CanvasRenderingContext2D,
+  isDreadlord: boolean,
+  timeMs: number
+) {
+  const pulse = 0.78 + 0.22 * Math.sin(timeMs * 0.007);
+  ctx.strokeStyle = '#07040c';
+  ctx.lineWidth = 1.35;
+
+  // Bat-like abyssal shadow wings (larger for Dreadlord)
+  const wingSpan = isDreadlord ? 21 : 14;
+  const wingTop = isDreadlord ? -24 : -15;
+  ctx.fillStyle = '#1f0836';
+  ctx.beginPath();
+  ctx.moveTo(-4, -8);
+  ctx.lineTo(-wingSpan, wingTop);
+  ctx.lineTo(-wingSpan + 5, -1);
+  ctx.lineTo(-8, 6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(4, -8);
+  ctx.lineTo(wingSpan, wingTop);
+  ctx.lineTo(wingSpan - 5, -1);
+  ctx.lineTo(8, 6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Wing crimson-violet veins
+  ctx.strokeStyle = `rgba(217, 70, 239, ${0.55 * pulse})`;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(-4, -6);
+  ctx.lineTo(-wingSpan + 3, wingTop + 3);
+  ctx.moveTo(4, -6);
+  ctx.lineTo(wingSpan - 3, wingTop + 3);
+  ctx.stroke();
+
+  // Jagged obsidian torso & lower wisps
+  ctx.strokeStyle = '#07040c';
+  ctx.lineWidth = 1.35;
+  ctx.fillStyle = isDreadlord ? '#3b0764' : '#2e1065';
+  ctx.beginPath();
+  ctx.moveTo(-8, -11);
+  ctx.lineTo(8, -11);
+  ctx.lineTo(10, 10);
+  ctx.lineTo(3, 6);
+  ctx.lineTo(0, 12);
+  ctx.lineTo(-3, 6);
+  ctx.lineTo(-10, 10);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Glowing molten Abyssal Rift Core on chest
+  ctx.fillStyle = isDreadlord ? '#fb7185' : '#e879f9';
+  ctx.beginPath();
+  ctx.moveTo(0, -8);
+  ctx.lineTo(3.5, -3.5);
+  ctx.lineTo(0, 1);
+  ctx.lineTo(-3.5, -3.5);
+  ctx.closePath();
+  ctx.fill();
+
+  // Horned demonic head & glowing eyes
+  ctx.fillStyle = '#180529';
+  ctx.beginPath();
+  ctx.arc(0, -15, isDreadlord ? 6 : 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Curved Void Horns
+  ctx.fillStyle = isDreadlord ? '#fda4af' : '#c084fc';
+  ctx.beginPath();
+  ctx.moveTo(-4, -17);
+  ctx.quadraticCurveTo(-11, -24, -7, -30);
+  ctx.quadraticCurveTo(-5, -23, -2, -19);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(4, -17);
+  ctx.quadraticCurveTo(11, -24, 7, -30);
+  ctx.quadraticCurveTo(5, -23, 2, -19);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = isDreadlord ? '#fef08a' : '#f43f5e';
+  ctx.beginPath();
+  ctx.arc(-2, -15, 1.3, 0, Math.PI * 2);
+  ctx.arc(2, -15, 1.3, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Weapon: Dreadlord Arcane Doom-Staff OR Void Fiend Claw-Blades
+  if (isDreadlord) {
+    ctx.strokeStyle = '#581c87';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(11, 10);
+    ctx.lineTo(13, -23);
+    ctx.stroke();
+
+    ctx.fillStyle = `rgba(244, 63, 94, ${pulse})`;
+    ctx.strokeStyle = '#f5d0fe';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.arc(13, -24, 3.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    ctx.strokeStyle = '#e879f9';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(8, 2);
+    ctx.lineTo(15, -10);
+    ctx.moveTo(-8, 2);
+    ctx.lineTo(-15, -8);
+    ctx.stroke();
+  }
 }

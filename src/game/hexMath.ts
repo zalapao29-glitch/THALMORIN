@@ -1,4 +1,4 @@
-import { CityData, DiplomacyRelation, Era, FactionId, HexCoord, HexTile, UnitInstance } from './types';
+import { AbyssalRiftPortal, CityData, DiplomacyRelation, Era, FactionId, HexCoord, HexTile, UnitInstance } from './types';
 import { computeTechBonuses, getEffectiveBlueprint } from './factions';
 
 export const GRID_COLS = 16;
@@ -38,16 +38,48 @@ export function areUnitsHostile(
   return areFactionsAtWar(diplomacy, a.factionId, b.factionId);
 }
 
+export function isCivilianUnit(u: Pick<UnitInstance, 'isCivilian' | 'slot'>): boolean {
+  return Boolean(
+    u.isCivilian ||
+      u.slot === 'settler' ||
+      u.slot === 'builder' ||
+      u.slot === 'caravan' ||
+      u.slot === 'trade_ship'
+  );
+}
+
+export function isTraderUnit(u: Pick<UnitInstance, 'slot'>): boolean {
+  return u.slot === 'caravan' || u.slot === 'trade_ship';
+}
+
 export function canEnterFactionTerritory(
   diplomacy: Record<string, DiplomacyRelation> | undefined,
   unitFaction: FactionId,
   tileOwner: FactionId | null | undefined,
-  isRogue = false
+  isRogue = false,
+  isTrader = false
 ): boolean {
   if (isRogue) return true;
   if (!tileOwner || tileOwner === unitFaction || !diplomacy) return true;
   const rel = diplomacy[getDiplomacyKey(unitFaction, tileOwner)];
-  return Boolean(rel && (rel.status === 'war' || rel.openBorders));
+  if (!rel) return isTrader;
+  if (isTrader) return rel.status === 'peace';
+  return Boolean(rel.status === 'war' || rel.openBorders);
+}
+
+export function isMovementTrespass(
+  diplomacy: Record<string, DiplomacyRelation> | undefined,
+  unit: Pick<UnitInstance, 'factionId' | 'isRogue' | 'slot'>,
+  tileOwner: FactionId | null | undefined
+): FactionId | null {
+  if (unit.isRogue || isTraderUnit(unit) || !tileOwner || tileOwner === unit.factionId || !diplomacy) {
+    return null;
+  }
+  const rel = diplomacy[getDiplomacyKey(unit.factionId, tileOwner)];
+  if (rel && rel.status === 'peace' && !rel.openBorders) {
+    return tileOwner;
+  }
+  return null;
 }
 
 export function hexKey(col: number, row: number): string {
@@ -142,6 +174,10 @@ export function getNeighbors(col: number, row: number): HexCoord[] {
   return out;
 }
 
+export function isCityCoastal(grid: HexTile[][], city: Pick<CityData, 'col' | 'row'>): boolean {
+  return getNeighbors(city.col, city.row).some((nb) => grid[nb.row]?.[nb.col]?.terrain === 'water');
+}
+
 export function getTerrainDefenseBonus(terrain: HexTile['terrain']): number {
   switch (terrain) {
     case 'forest':
@@ -181,9 +217,17 @@ export function getUnitMoveCost(
   tile: HexTile,
   unit: UnitInstance,
   era: Era,
-  researchedTechIds?: string[]
+  researchedTechIds?: string[],
+  grid?: HexTile[][]
 ): number {
   const hasPathfinder = Boolean(unit.promotions?.includes('pathfinder'));
+
+  if (unit.isVoid) {
+    const isDreadlord = unit.voidTier === 'dreadlord';
+    if (tile.terrain === 'water') return tile.hasBridge ? 1 : isDreadlord ? 2 : Infinity;
+    if (tile.terrain === 'mountain') return isDreadlord ? 1 : 2;
+    return 1;
+  }
 
   if (unit.isRogue) {
     if (tile.terrain === 'water') return tile.hasBridge ? 1 : Infinity;
@@ -192,6 +236,27 @@ export function getUnitMoveCost(
       return hasPathfinder ? 1 : 2;
     }
     return 1;
+  }
+
+  // Trade Ship moves exclusively across Water tiles and Coastal City ports
+  if (unit.slot === 'trade_ship') {
+    if (tile.terrain === 'water') return 1;
+    if (tile.terrain === 'city') {
+      if (!grid || isCityCoastal(grid, tile)) return 1;
+    }
+    return Infinity;
+  }
+
+  // Built Roads reduce land movement cost to 0.5 for friendly units
+  const isFriendlyRoad =
+    Boolean(tile.hasRoad) &&
+    tile.terrain !== 'water' &&
+    tile.terrain !== 'mountain' &&
+    (!tile.roadFactionId ||
+      tile.roadFactionId === unit.factionId ||
+      tile.owner === unit.factionId);
+  if (isFriendlyRoad) {
+    return 0.5;
   }
 
   const bp = getEffectiveBlueprint(unit.factionId, era, unit.slot, researchedTechIds);
@@ -241,32 +306,61 @@ export function getReachableHexes(
   units: UnitInstance[],
   cities: CityData[],
   researchedTechIds?: string[],
-  diplomacy?: Record<string, DiplomacyRelation>
+  diplomacy?: Record<string, DiplomacyRelation>,
+  rifts?: AbyssalRiftPortal[],
+  allowTrespass = false
 ): Map<string, number> {
   const result = new Map<string, number>();
   if (unit.movesLeft <= 0 || unit.rooted) return result;
 
+  const isCiv = isCivilianUnit(unit);
+  const isTrader = isTraderUnit(unit);
+
+  const activeRiftSet = new Set<string>();
+  if (rifts) {
+    for (const r of rifts) {
+      if (r.hp > 0) activeRiftSet.add(hexKey(r.col, r.row));
+    }
+  }
+
   const occupiedByFriend = new Set<string>();
   const occupiedByOther = new Set<string>();
+  const occupiedByHostileTrader = new Set<string>();
+  const guardedByHostileMilitary = new Set<string>();
+
   for (const u of units) {
     if (u.id === unit.id || u.hp <= 0) continue;
-    if (areUnitsAllied(unit, u)) occupiedByFriend.add(hexKey(u.col, u.row));
-    else occupiedByOther.add(hexKey(u.col, u.row));
+    const k = hexKey(u.col, u.row);
+    if (areUnitsAllied(unit, u)) {
+      occupiedByFriend.add(k);
+    } else {
+      occupiedByOther.add(k);
+      if (areUnitsHostile(diplomacy, unit, u) && isTraderUnit(u)) {
+        occupiedByHostileTrader.add(k);
+      } else {
+        guardedByHostileMilitary.add(k);
+      }
+    }
   }
 
   const neutralCitySet = new Set<string>();
   const rivalCitySet = new Set<string>();
   for (const c of cities) {
+    const ck = hexKey(c.col, c.row);
     if (unit.isRogue) {
-      rivalCitySet.add(hexKey(c.col, c.row));
+      rivalCitySet.add(ck);
     } else if (c.owner === null) {
-      neutralCitySet.add(hexKey(c.col, c.row));
+      neutralCitySet.add(ck);
     } else if (c.owner !== unit.factionId) {
-      rivalCitySet.add(hexKey(c.col, c.row));
+      if (isTrader && !areFactionsAtWar(diplomacy, unit.factionId, c.owner)) {
+        // Traders at peace can navigate to peaceful rival city ports
+      } else {
+        rivalCitySet.add(ck);
+      }
     }
   }
 
-  // Dijkstra for movement points
+  // Dijkstra for movement points (supports 0.5 road steps)
   const bestCost = new Map<string, number>();
   const startKey = hexKey(unit.col, unit.row);
   bestCost.set(startKey, 0);
@@ -283,34 +377,45 @@ export function getReachableHexes(
 
     for (const nb of getNeighbors(curr.col, curr.row)) {
       const nKey = hexKey(nb.col, nb.row);
-      if (occupiedByOther.has(nKey)) continue; // cannot walk onto occupied non-friendly hex
-      if (rivalCitySet.has(nKey)) continue; // cannot enter rival city center directly
+      if (rivalCitySet.has(nKey) || activeRiftSet.has(nKey)) continue; // cannot enter hostile city center or live Abyssal Rift portal
 
-      const isCivilianUnit =
-        unit.isCivilian || unit.slot === 'settler' || unit.slot === 'builder';
-      if (isCivilianUnit && neutralCitySet.has(nKey)) continue; // civilians cannot capture cities
+      const isPlunderTarget =
+        !isCiv &&
+        unit.attack > 0 &&
+        occupiedByHostileTrader.has(nKey) &&
+        !guardedByHostileMilitary.has(nKey);
+
+      if (occupiedByOther.has(nKey) && !isPlunderTarget) continue; // blocked unless plundering unguarded hostile trader
+
+      if (isCiv && !isTrader && neutralCitySet.has(nKey)) continue; // settlers/builders cannot capture cities
 
       const tile = grid[nb.row][nb.col];
-      if (!canEnterFactionTerritory(diplomacy, unit.factionId, tile.owner, Boolean(unit.isRogue))) {
-        continue; // requires War or Open Borders to enter rival cultural territory
+      const canEnter = canEnterFactionTerritory(
+        diplomacy,
+        unit.factionId,
+        tile.owner,
+        Boolean(unit.isRogue),
+        isTrader
+      );
+      const isTrespassHex = allowTrespass && !canEnter && !isTrader && !unit.isRogue;
+      if (!canEnter && !isTrespassHex) {
+        continue; // requires War or Open Borders (or Peace for Traders) to enter rival cultural territory
       }
 
-      const stepCost = getUnitMoveCost(tile, unit, era, researchedTechIds);
+      const stepCost = getUnitMoveCost(tile, unit, era, researchedTechIds, grid);
       if (!Number.isFinite(stepCost)) continue;
 
-      const nextCost = curr.cost + stepCost;
-      // Allow a full-movement unit (e.g. 1-move Siege) to enter at least one adjacent passable hex
+      const nextCost = Math.round((curr.cost + stepCost) * 100) / 100;
       const canStepOne = curr.cost === 0 && unit.movesLeft === unit.move && Number.isFinite(stepCost);
-      if (nextCost > unit.movesLeft && !canStepOne) continue;
+      if (nextCost > unit.movesLeft + 1e-6 && !canStepOne) continue;
 
       if (nextCost < (bestCost.get(nKey) ?? Infinity)) {
         bestCost.set(nKey, nextCost);
-        // You cannot stop on a friendly unit, though you can pass through it
         if (!occupiedByFriend.has(nKey)) {
           result.set(nKey, nextCost);
         }
-        // Moving onto a neutral city captures and stops movement there
-        if (!neutralCitySet.has(nKey)) {
+        // Moving onto a neutral city, plundering a hostile trader, or trespassing stops further traversal
+        if (!neutralCitySet.has(nKey) && !isPlunderTarget && !isTrespassHex) {
           queue.push({ col: nb.col, row: nb.row, cost: nextCost });
         }
       }
@@ -324,18 +429,18 @@ export function getAttackableTargets(
   unit: UnitInstance,
   units: UnitInstance[],
   cities: CityData[],
-  diplomacy?: Record<string, DiplomacyRelation>
-): { enemyUnitKeys: Set<string>; enemyCityKeys: Set<string> } {
+  diplomacy?: Record<string, DiplomacyRelation>,
+  rifts?: AbyssalRiftPortal[]
+): { enemyUnitKeys: Set<string>; enemyCityKeys: Set<string>; enemyRiftKeys: Set<string> } {
   const enemyUnitKeys = new Set<string>();
   const enemyCityKeys = new Set<string>();
+  const enemyRiftKeys = new Set<string>();
   if (
     unit.hasAttacked ||
     unit.attack <= 0 ||
-    unit.isCivilian ||
-    unit.slot === 'settler' ||
-    unit.slot === 'builder'
+    isCivilianUnit(unit)
   ) {
-    return { enemyUnitKeys, enemyCityKeys };
+    return { enemyUnitKeys, enemyCityKeys, enemyRiftKeys };
   }
 
   const unitPosMap = new Map<string, UnitInstance>();
@@ -367,9 +472,21 @@ export function getAttackableTargets(
         enemyCityKeys.add(cKey);
       }
     }
+
+    if (rifts) {
+      for (const r of rifts) {
+        if (r.hp <= 0) continue;
+        const rKey = hexKey(r.col, r.row);
+        if (unitPosMap.get(rKey)) continue;
+        const dist = hexDistance({ col: unit.col, row: unit.row }, { col: r.col, row: r.row });
+        if (dist <= unit.range && dist >= 1) {
+          enemyRiftKeys.add(rKey);
+        }
+      }
+    }
   }
 
-  return { enemyUnitKeys, enemyCityKeys };
+  return { enemyUnitKeys, enemyCityKeys, enemyRiftKeys };
 }
 
 export function getFactionTerrainTag(factionId: FactionId): string {

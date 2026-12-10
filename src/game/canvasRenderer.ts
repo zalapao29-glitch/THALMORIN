@@ -11,6 +11,7 @@ import {
 } from './hexMath';
 import { getCitySprite, getSpriteDimensions, getTileTexture, getWaterTexture, isSpriteReady } from './spriteLoader';
 import {
+  AbyssalRiftPortal,
   CityData,
   FactionId,
   FactionState,
@@ -20,8 +21,10 @@ import {
   ImpactFlash,
   MoveAnim,
   ProjectileAnim,
+  TradeRoute,
   UnitInstance,
   VisibilityState,
+  WonderId,
 } from './types';
 import { drawUnitToken } from './unitRenderer';
 
@@ -45,8 +48,13 @@ export interface RenderContextData {
   reachableHexes: Map<string, number>;
   attackableUnitKeys: Set<string>;
   attackableCityKeys: Set<string>;
+  attackableRiftKeys?: Set<string>;
+  plunderTargetKeys?: Set<string>;
   bridgeTargetKeys?: Set<string>;
   spawnTargetKeys?: Set<string>;
+  trespassTargetKeys?: Set<string>;
+  tradeRoutes?: TradeRoute[];
+  rifts?: AbyssalRiftPortal[];
   moveAnims: Map<string, MoveAnim>;
   aiHiddenUnitIds?: Set<string>;
   aiDisplayPos?: Map<string, HexCoord>;
@@ -80,6 +88,15 @@ function traceTiltedHexPath(ctx: CanvasRenderingContext2D, cx: number, cy: numbe
 
 function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - t, 3);
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return hex;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 export function renderGameCanvas(
@@ -154,6 +171,9 @@ export function renderGameCanvas(
   // PASS 2: Bridges spanning across connected water channels with submerged wooden pilings
   drawWaterBridges(ctx, data.grid, data.timeMs, data.visibility);
 
+  // PASS 2b: Subtle Paved Roads created by Caravan Trade Routes
+  drawCaravanRoads(ctx, data.grid, sortedTiles, data.visibility);
+
   // PASS 3: Faint Translucent Hex Grid aligned flush with tile bases (very faint between connected water hexes)
   ctx.save();
   ctx.lineWidth = 0.85;
@@ -207,13 +227,24 @@ export function renderGameCanvas(
   data.reachableHexes.forEach((_cost, key) => {
     const [cStr, rStr] = key.split(',');
     const { x, y } = hexToPixel(Number(cStr), Number(rStr));
+    const isTrespass = data.trespassTargetKeys?.has(key) ?? false;
     ctx.save();
     traceTiltedHexPath(ctx, x, y, HEX_RADIUS - 1.5);
-    ctx.fillStyle = `rgba(56, 189, 248, ${0.14 + pulse * 0.08})`;
-    ctx.fill();
-    ctx.strokeStyle = `rgba(226, 190, 115, ${0.72 + pulse * 0.25})`;
-    ctx.lineWidth = 2;
-    ctx.stroke();
+    if (isTrespass) {
+      ctx.fillStyle = `rgba(234, 88, 12, ${0.18 + pulse * 0.1})`;
+      ctx.fill();
+      ctx.strokeStyle = `rgba(249, 115, 22, ${0.84 + pulse * 0.16})`;
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([5, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else {
+      ctx.fillStyle = `rgba(56, 189, 248, ${0.14 + pulse * 0.08})`;
+      ctx.fill();
+      ctx.strokeStyle = `rgba(226, 190, 115, ${0.72 + pulse * 0.25})`;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
     ctx.restore();
   });
 
@@ -238,6 +269,53 @@ export function renderGameCanvas(
 
   data.attackableUnitKeys.forEach(drawTargetOverlay);
   data.attackableCityKeys.forEach(drawTargetOverlay);
+  if (data.attackableRiftKeys && data.attackableRiftKeys.size > 0) {
+    data.attackableRiftKeys.forEach((key) => {
+      const [cStr, rStr] = key.split(',');
+      const { x, y } = hexToPixel(Number(cStr), Number(rStr));
+      ctx.save();
+      traceTiltedHexPath(ctx, x, y, HEX_RADIUS - 1.5);
+      ctx.fillStyle = `rgba(168, 85, 247, ${0.24 + pulse * 0.14})`;
+      ctx.fill();
+      ctx.strokeStyle = '#e879f9';
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+
+      ctx.strokeStyle = '#fda4af';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(x, y, 21 + pulse * 2.5, (21 + pulse * 2.5) * TILT_Y, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    });
+  }
+
+  if (data.plunderTargetKeys && data.plunderTargetKeys.size > 0) {
+    data.plunderTargetKeys.forEach((key) => {
+      const [cStr, rStr] = key.split(',');
+      const { x, y } = hexToPixel(Number(cStr), Number(rStr));
+      ctx.save();
+      traceTiltedHexPath(ctx, x, y, HEX_RADIUS - 1.5);
+      ctx.fillStyle = `rgba(245, 158, 11, ${0.22 + pulse * 0.14})`;
+      ctx.fill();
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.ellipse(x, y, 19 + pulse * 2, (19 + pulse * 2) * TILT_Y, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#fef3c7';
+      ctx.font = '800 8.5px "Cinzel", serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('PLUNDER', x, y + 18);
+      ctx.restore();
+    });
+  }
 
   if (data.bridgeTargetKeys && data.bridgeTargetKeys.size > 0) {
     data.bridgeTargetKeys.forEach((key) => {
@@ -320,6 +398,11 @@ export function renderGameCanvas(
     }
   }
 
+  // PASS 5b: Active Trade Route Paths (respecting Fog of War)
+  if (data.tradeRoutes && data.tradeRoutes.length > 0) {
+    drawTradeRoutePaths(ctx, data.tradeRoutes, data.playerFaction, data.visibility, data.timeMs);
+  }
+
   // PASS 6: 2.5D Depth-Sorted Castles, Standing Units, and Procedural Overhang Fallbacks
   type DrawProp = { sortY: number; draw: () => void };
   const props: DrawProp[] = [];
@@ -375,6 +458,22 @@ export function renderGameCanvas(
         draw: () => drawTileImprovement(ctx, tile, x, y, data.timeMs),
       });
     }
+    if (tile.wonderId) {
+      const wId = tile.wonderId;
+      const onCityTile = tile.terrain === 'city';
+      props.push({
+        sortY: onCityTile ? y - 7 : y - 0.35,
+        draw: () =>
+          drawWorldWonderLandmark(
+            ctx,
+            wId,
+            onCityTile ? x + 22 : x,
+            onCityTile ? y - 10 : y,
+            data.timeMs,
+            onCityTile ? 0.78 : 1.0
+          ),
+      });
+    }
     if (tile.hasRuin) {
       props.push({
         sortY: y - 0.5,
@@ -385,6 +484,18 @@ export function renderGameCanvas(
       props.push({
         sortY: y - 0.4,
         draw: () => drawRogueEncampment(ctx, tile, x, y, data.timeMs),
+      });
+    }
+  }
+
+  if (data.rifts && data.rifts.length > 0) {
+    for (const portal of data.rifts) {
+      if (portal.hp <= 0) continue;
+      if (getTileVisibility(data.visibility, portal.col, portal.row) === 'unexplored') continue;
+      const { x, y } = hexToPixel(portal.col, portal.row);
+      props.push({
+        sortY: y - 0.2,
+        draw: () => drawAbyssalRiftPortal(ctx, portal, x, y, data.timeMs),
       });
     }
   }
@@ -1345,9 +1456,9 @@ function drawCulturalTerritoryBorders(
     const fDef = FACTIONS[owner];
     if (!fDef) continue;
 
-    // Subtle territory wash on claimed land hexes
+    // Subtle territory wash (~15% alpha) so underlying terrain texture stays crisp
     traceTiltedHexPath(ctx, entry.x, entry.y, HEX_RADIUS - 1);
-    ctx.fillStyle = fDef.colorSoft;
+    ctx.fillStyle = hexToRgba(fDef.color, 0.15);
     ctx.fill();
 
     // Crisp cultural perimeter lines only on edges bordering different/unowned hexes
@@ -1929,3 +2040,821 @@ function drawImpactFlash(ctx: CanvasRenderingContext2D, flash: ImpactFlash) {
   }
   ctx.restore();
 }
+
+function drawCaravanRoads(
+  ctx: CanvasRenderingContext2D,
+  grid: HexTile[][],
+  sortedTiles: { tile: HexTile; x: number; y: number }[],
+  visibility?: VisibilityState[][]
+) {
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  for (const entry of sortedTiles) {
+    const { tile, x, y } = entry;
+    if (!tile.hasRoad || tile.terrain === 'water' || tile.terrain === 'mountain') continue;
+    if (getTileVisibility(visibility, tile.col, tile.row) === 'unexplored') continue;
+
+    let hasConnection = false;
+    const segments: { tx: number; ty: number }[] = [];
+
+    for (let e = 0; e < 6; e++) {
+      const nb = getEdgeNeighborTile(grid, tile.col, tile.row, e);
+      if (!nb) continue;
+      if (getTileVisibility(visibility, nb.col, nb.row) === 'unexplored') continue;
+      const nbConnects = Boolean(nb.hasRoad || nb.terrain === 'city' || nb.hasBridge);
+      if (!nbConnects) continue;
+
+      hasConnection = true;
+      const nbPx = hexToPixel(nb.col, nb.row);
+      // Extend half-way to adjacent roads (which draw the other half) and 75% into city/bridge approaches
+      const reachFrac = nb.hasRoad ? 0.52 : 0.72;
+      segments.push({
+        tx: x + (nbPx.x - x) * reachFrac,
+        ty: y + (nbPx.y - y) * reachFrac,
+      });
+    }
+
+    if (!hasConnection) {
+      // Single isolated tile road stone/earth pad
+      ctx.fillStyle = 'rgba(64, 47, 29, 0.52)';
+      ctx.beginPath();
+      ctx.ellipse(x, y + 1, 8.5, 4.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(176, 152, 114, 0.56)';
+      ctx.beginPath();
+      ctx.ellipse(x, y + 1, 5.2, 2.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      continue;
+    }
+
+    // 1. Packed earthen verge
+    ctx.strokeStyle = 'rgba(56, 40, 24, 0.54)';
+    ctx.lineWidth = 6.2;
+    ctx.beginPath();
+    for (const seg of segments) {
+      ctx.moveTo(x, y);
+      ctx.lineTo(seg.tx, seg.ty);
+    }
+    ctx.stroke();
+
+    // 2. Subtle sandy cobblestone surface
+    ctx.strokeStyle = 'rgba(178, 154, 114, 0.6)';
+    ctx.lineWidth = 3.0;
+    ctx.beginPath();
+    for (const seg of segments) {
+      ctx.moveTo(x, y);
+      ctx.lineTo(seg.tx, seg.ty);
+    }
+    ctx.stroke();
+
+    // 3. Faint cobblestone grain dashes
+    ctx.strokeStyle = 'rgba(222, 202, 162, 0.36)';
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([2.2, 4.2]);
+    ctx.beginPath();
+    for (const seg of segments) {
+      ctx.moveTo(x, y);
+      ctx.lineTo(seg.tx, seg.ty);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  ctx.restore();
+}
+
+function drawTradeRoutePaths(
+  ctx: CanvasRenderingContext2D,
+  tradeRoutes: TradeRoute[],
+  playerFaction: FactionId,
+  visibility: VisibilityState[][] | undefined,
+  timeMs: number
+) {
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  for (const route of tradeRoutes) {
+    if (!route.path || route.path.length < 2) continue;
+    const isPlayerRoute = route.owner === playerFaction;
+
+    const visibleSegs: { x1: number; y1: number; x2: number; y2: number }[] = [];
+    for (let i = 0; i < route.path.length - 1; i++) {
+      const a = route.path[i];
+      const b = route.path[i + 1];
+      const va = getTileVisibility(visibility, a.col, a.row);
+      const vb = getTileVisibility(visibility, b.col, b.row);
+      if (!isPlayerRoute && va !== 'visible' && vb !== 'visible') {
+        continue;
+      }
+      if (va === 'unexplored' && vb === 'unexplored') continue;
+      const pa = hexToPixel(a.col, a.row);
+      const pb = hexToPixel(b.col, b.row);
+      visibleSegs.push({ x1: pa.x, y1: pa.y + 3, x2: pb.x, y2: pb.y + 3 });
+    }
+
+    if (visibleSegs.length === 0) continue;
+
+    // Dark outline halo for legibility on snow/water/forest
+    ctx.strokeStyle = isPlayerRoute ? 'rgba(6, 9, 14, 0.56)' : 'rgba(6, 9, 14, 0.42)';
+    ctx.lineWidth = isPlayerRoute ? 4.4 : 3.4;
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    for (const seg of visibleSegs) {
+      ctx.moveTo(seg.x1, seg.y1);
+      ctx.lineTo(seg.x2, seg.y2);
+    }
+    ctx.stroke();
+
+    // Animated trade dash stream
+    const mainColor = route.isNaval
+      ? isPlayerRoute
+        ? 'rgba(56, 189, 248, 0.88)'
+        : 'rgba(56, 189, 248, 0.5)'
+      : route.isDomestic
+      ? isPlayerRoute
+        ? 'rgba(245, 200, 90, 0.86)'
+        : 'rgba(245, 200, 90, 0.48)'
+      : isPlayerRoute
+      ? 'rgba(251, 191, 36, 0.92)'
+      : 'rgba(251, 191, 36, 0.5)';
+
+    ctx.strokeStyle = mainColor;
+    ctx.lineWidth = isPlayerRoute ? 2.2 : 1.7;
+    ctx.setLineDash([7, 6]);
+    ctx.lineDashOffset = -(timeMs * 0.016) * (route.direction || 1);
+    ctx.beginPath();
+    for (const seg of visibleSegs) {
+      ctx.moveTo(seg.x1, seg.y1);
+      ctx.lineTo(seg.x2, seg.y2);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Origin & Destination subtle beacon dots on player routes
+    if (isPlayerRoute) {
+      const startNode = route.path[0];
+      const endNode = route.path[route.path.length - 1];
+      for (const ep of [startNode, endNode]) {
+        if (getTileVisibility(visibility, ep.col, ep.row) === 'unexplored') continue;
+        const epPx = hexToPixel(ep.col, ep.row);
+        ctx.fillStyle = route.isNaval ? '#38bdf8' : '#facc15';
+        ctx.strokeStyle = '#07090d';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(epPx.x, epPx.y + 3, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawWorldWonderLandmark(
+  ctx: CanvasRenderingContext2D,
+  wonderId: WonderId,
+  x: number,
+  y: number,
+  timeMs: number,
+  scale = 1.0
+) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+
+  // Ground contact shadow
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+  ctx.beginPath();
+  ctx.ellipse(0, 9, 25, 10.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const pulse = 0.72 + 0.28 * Math.sin(timeMs * 0.004);
+  const floatBob = Math.sin(timeMs * 0.0038) * 1.6;
+
+  if (wonderId === 'sunstone_monolith') {
+    // Warm radiant atmospheric bloom behind the obelisk apex
+    const sunAura = ctx.createRadialGradient(0, -40, 2, 0, -40, 24);
+    sunAura.addColorStop(0, `rgba(254, 240, 138, ${0.42 * pulse})`);
+    sunAura.addColorStop(0.55, `rgba(245, 158, 11, ${0.18 * pulse})`);
+    sunAura.addColorStop(1, 'rgba(245, 158, 11, 0)');
+    ctx.fillStyle = sunAura;
+    ctx.beginPath();
+    ctx.arc(0, -40, 24, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 3-tier stepped limestone ziggurat plinth with stone bevels
+    const drawPlinth = (w: number, h: number, topY: number, fillTop: string, fillFront: string) => {
+      ctx.fillStyle = fillFront;
+      ctx.strokeStyle = '#090b0f';
+      ctx.lineWidth = 1.15;
+      ctx.beginPath();
+      ctx.roundRect(-w / 2, topY, w, h, 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = fillTop;
+      ctx.fillRect(-w / 2 + 1, topY + 0.6, w - 2, 2.2);
+    };
+    drawPlinth(34, 6.5, 1.5, '#d97706', '#78350f');
+    drawPlinth(26, 5.5, -3.5, '#f59e0b', '#92400e');
+    drawPlinth(18, 4.5, -7.5, '#fbbf24', '#b45309');
+
+    // Carved center stone stairway
+    ctx.fillStyle = '#451a03';
+    ctx.fillRect(-4, -3, 8, 10.5);
+    ctx.fillStyle = '#fcd34d';
+    for (let sy = -2; sy <= 6; sy += 2.2) {
+      ctx.fillRect(-3.5, sy, 7, 1);
+    }
+
+    // Flanking twin flame braziers
+    for (const bx of [-13.5, 13.5]) {
+      ctx.fillStyle = '#57534e';
+      ctx.strokeStyle = '#090b0f';
+      ctx.lineWidth = 1;
+      ctx.fillRect(bx - 2, -6, 4, 7.5);
+      ctx.strokeRect(bx - 2, -6, 4, 7.5);
+      ctx.fillStyle = '#fb923c';
+      ctx.beginPath();
+      ctx.arc(bx, -8, 2.3 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.arc(bx, -8.3, 1.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Dual-faceted 3D Obelisk shaft (lit left face + shaded right face)
+    ctx.strokeStyle = '#090b0f';
+    ctx.lineWidth = 1.2;
+    const leftFacet = ctx.createLinearGradient(-7, -36, 0, -7);
+    leftFacet.addColorStop(0, '#fef3c7');
+    leftFacet.addColorStop(0.55, '#f59e0b');
+    leftFacet.addColorStop(1, '#b45309');
+    ctx.fillStyle = leftFacet;
+    ctx.beginPath();
+    ctx.moveTo(-7.2, -7.5);
+    ctx.lineTo(-4.2, -35);
+    ctx.lineTo(0, -35);
+    ctx.lineTo(0, -7.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    const rightFacet = ctx.createLinearGradient(0, -36, 7, -7);
+    rightFacet.addColorStop(0, '#d97706');
+    rightFacet.addColorStop(1, '#451a03');
+    ctx.fillStyle = rightFacet;
+    ctx.beginPath();
+    ctx.moveTo(0, -7.5);
+    ctx.lineTo(0, -35);
+    ctx.lineTo(4.2, -35);
+    ctx.lineTo(7.2, -7.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Glowing runic sun-glyphs etched along the obelisk center spine
+    ctx.fillStyle = `rgba(254, 249, 195, ${0.75 + 0.25 * pulse})`;
+    for (let gy = -30; gy <= -12; gy += 5.5) {
+      ctx.fillRect(-1, gy, 2, 2.5);
+    }
+
+    // Electrum Pyramidion capstone
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.moveTo(-4.4, -35);
+    ctx.lineTo(0, -43.5);
+    ctx.lineTo(4.4, -35);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Rotating segmented solar ring + hovering sunstone orb
+    const rot = timeMs * 0.0014;
+    ctx.strokeStyle = `rgba(253, 224, 71, ${0.78 * pulse})`;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(0, -47.5 + floatBob * 0.6, 7.8, rot, rot + Math.PI * 1.45);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, -47.5 + floatBob * 0.6, 7.8, rot + Math.PI, rot + Math.PI * 2.45);
+    ctx.stroke();
+
+    ctx.fillStyle = '#fffbeb';
+    ctx.beginPath();
+    ctx.arc(0, -47.5 + floatBob * 0.6, 3.3, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (wonderId === 'grand_colosseum') {
+    // Travertine stone foundation skirt
+    ctx.fillStyle = '#57422d';
+    ctx.strokeStyle = '#090b0f';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.ellipse(0, 1.5, 25.5, 13.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Upper rim bowl & recessed seating tiers
+    const bowlGrad = ctx.createLinearGradient(0, -23, 0, 3);
+    bowlGrad.addColorStop(0, '#e7d5b8');
+    bowlGrad.addColorStop(1, '#a68963');
+    ctx.fillStyle = bowlGrad;
+    ctx.beginPath();
+    ctx.ellipse(0, -10.5, 23.5, 11.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Stepped inner spectator seating rings
+    ctx.fillStyle = '#8b6e4b';
+    ctx.beginPath();
+    ctx.ellipse(0, -9.5, 18.5, 8.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(41, 28, 18, 0.55)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.ellipse(0, -8.5, 15.5, 7, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Sunken sand arena floor with combat ring
+    ctx.fillStyle = '#5c4028';
+    ctx.beginPath();
+    ctx.ellipse(0, -7.5, 12.5, 5.4, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.35)';
+    ctx.beginPath();
+    ctx.ellipse(0, -7.5, 6.2, 2.7, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Sweeping sculpted front facade wall (2 tiers of Romanesque arches)
+    const wallGrad = ctx.createLinearGradient(-24, -10, 24, 6);
+    wallGrad.addColorStop(0, '#f3e5cc');
+    wallGrad.addColorStop(0.55, '#d6be96');
+    wallGrad.addColorStop(1, '#947752');
+    ctx.fillStyle = wallGrad;
+    ctx.strokeStyle = '#090b0f';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.ellipse(0, -10.5, 23.5, 11.5, 0, 0, Math.PI);
+    ctx.lineTo(-24.5, 2);
+    ctx.ellipse(0, 1.5, 24.5, 12.5, 0, Math.PI, 0, true);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Horizontal stone stringcourse & gilded cornice band
+    ctx.strokeStyle = '#785a36';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.ellipse(0, -4.5, 24, 11.8, 0, 0.1, Math.PI - 0.1);
+    ctx.stroke();
+
+    // Two tiers of shadowed arches wrapping around the curved front facade
+    for (let i = -3; i <= 3; i++) {
+      const ang = Math.PI * 0.5 + i * 0.35;
+      const ax = Math.cos(ang) * 20.8;
+      const topY = -8.5 + Math.sin(ang) * 9.8;
+      const botY = -2.2 + Math.sin(ang) * 10.2;
+      const archW = Math.max(2.1, 3.6 - Math.abs(i) * 0.4);
+      ctx.fillStyle = '#24160d';
+      ctx.beginPath();
+      ctx.roundRect(ax - archW / 2, topY, archW, 4.4, [2, 2, 0, 0]);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.roundRect(ax - archW / 2, botY, archW, 4.8, [2, 2, 0, 0]);
+      ctx.fill();
+    }
+
+    // Flanking crimson imperial banners on gilded poles
+    for (const bx of [-19, 19]) {
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(bx, -14);
+      ctx.lineTo(bx, -26);
+      ctx.stroke();
+      ctx.fillStyle = '#dc2626';
+      ctx.strokeStyle = '#090b0f';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(bx, -25.5);
+      ctx.lineTo(bx + (bx < 0 ? -7 : 7), -23.5);
+      ctx.lineTo(bx, -20.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  } else if (wonderId === 'golden_bazaar') {
+    // Merchant sandstone terrace with front steps
+    ctx.fillStyle = '#78350f';
+    ctx.strokeStyle = '#090b0f';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(-22, -3, 44, 9.5, 2.5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#d97706';
+    ctx.fillRect(-21, -2.5, 42, 2);
+    ctx.fillStyle = '#451a03';
+    ctx.fillRect(-5, 0, 10, 6.5);
+
+    // Flanking turquoise & crimson silk merchant awnings
+    const drawAwning = (x1: number, x2: number, stripeA: string, stripeB: string) => {
+      ctx.fillStyle = stripeA;
+      ctx.strokeStyle = '#090b0f';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(x1, -3);
+      ctx.lineTo(x1 < 0 ? x1 + 3 : x1 - 3, -12.5);
+      ctx.lineTo(x2, -12.5);
+      ctx.lineTo(x2, -3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Vertical silk stripe accent
+      const midX = (x1 + x2) * 0.5;
+      ctx.fillStyle = stripeB;
+      ctx.fillRect(midX - 2, -11.5, 4, 8);
+      // Warm market lantern glow
+      ctx.fillStyle = `rgba(253, 224, 71, ${0.85 * pulse})`;
+      ctx.beginPath();
+      ctx.arc(midX, -5.5, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    drawAwning(-23, -11.5, '#0d9488', '#fef08a');
+    drawAwning(23, 11.5, '#ea580c', '#fef3c7');
+
+    // Flanking twin turquoise minaret spires
+    for (const mx of [-13.5, 13.5]) {
+      ctx.fillStyle = '#efe0c0';
+      ctx.strokeStyle = '#090b0f';
+      ctx.lineWidth = 1.1;
+      ctx.fillRect(mx - 2.6, -24, 5.2, 21);
+      ctx.strokeRect(mx - 2.6, -24, 5.2, 21);
+      ctx.fillStyle = '#0f766e';
+      ctx.fillRect(mx - 3.3, -25.5, 6.6, 2.2);
+      ctx.fillStyle = '#f59e0b';
+      ctx.beginPath();
+      ctx.moveTo(mx - 2.6, -25.5);
+      ctx.lineTo(mx, -32);
+      ctx.lineTo(mx + 2.6, -25.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Central marble bazaar pavilion + recessed Moorish archway
+    const hallGrad = ctx.createLinearGradient(-11, -17, 11, -1);
+    hallGrad.addColorStop(0, '#fffbeb');
+    hallGrad.addColorStop(1, '#e7d2a8');
+    ctx.fillStyle = hallGrad;
+    ctx.strokeStyle = '#090b0f';
+    ctx.lineWidth = 1.2;
+    ctx.fillRect(-11.5, -18, 23, 16.5);
+    ctx.strokeRect(-11.5, -18, 23, 16.5);
+
+    ctx.fillStyle = '#291709';
+    ctx.beginPath();
+    ctx.roundRect(-4.5, -12, 9, 10.5, [5, 5, 0, 0]);
+    ctx.fill();
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+
+    // Turquoise mosaic drum collar
+    ctx.fillStyle = '#0f766e';
+    ctx.strokeStyle = '#090b0f';
+    ctx.fillRect(-12, -20.5, 24, 3);
+    ctx.strokeRect(-12, -20.5, 24, 3);
+
+    // Grand ribbed gilded onion dome
+    const domeGrad = ctx.createRadialGradient(-3, -30, 2, 0, -28, 16);
+    domeGrad.addColorStop(0, '#fef9c3');
+    domeGrad.addColorStop(0.45, '#facc15');
+    domeGrad.addColorStop(1, '#92400e');
+    ctx.fillStyle = domeGrad;
+    ctx.beginPath();
+    ctx.moveTo(-12.5, -20.5);
+    ctx.bezierCurveTo(-15, -30, -5, -35.5, 0, -39);
+    ctx.bezierCurveTo(5, -35.5, 15, -30, 12.5, -20.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Ribbed dome highlight arcs
+    ctx.strokeStyle = 'rgba(120, 53, 15, 0.45)';
+    ctx.lineWidth = 0.9;
+    for (const rx of [-5, 0, 5]) {
+      ctx.beginPath();
+      ctx.moveTo(rx, -20.5);
+      ctx.quadraticCurveTo(rx * 0.6, -30, 0, -39);
+      ctx.stroke();
+    }
+
+    // Crescent finial
+    ctx.strokeStyle = '#fde047';
+    ctx.lineWidth = 1.7;
+    ctx.beginPath();
+    ctx.moveTo(0, -39);
+    ctx.lineTo(0, -45.5);
+    ctx.stroke();
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.arc(0, -46.5, 1.9, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (wonderId === 'aether_spire') {
+    // Arcane cyan radial aura
+    const arcAura = ctx.createRadialGradient(0, -26, 4, 0, -26, 26);
+    arcAura.addColorStop(0, `rgba(56, 189, 248, ${0.38 * pulse})`);
+    arcAura.addColorStop(1, 'rgba(56, 189, 248, 0)');
+    ctx.fillStyle = arcAura;
+    ctx.beginPath();
+    ctx.arc(0, -26, 26, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Obsidian hexagonal pedestal with glowing arcane rune circle
+    ctx.fillStyle = '#0f172a';
+    ctx.strokeStyle = '#020617';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.ellipse(0, 1, 18.5, 8.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = `rgba(56, 189, 248, ${0.72 * pulse})`;
+    ctx.lineWidth = 1.15;
+    ctx.beginPath();
+    ctx.ellipse(0, 0.5, 14.5, 5.8, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Left sunlit crystal facet + right deep indigo crystal facet
+    const leftCrystal = ctx.createLinearGradient(-9, -42, 0, 0);
+    leftCrystal.addColorStop(0, '#e0f2fe');
+    leftCrystal.addColorStop(0.45, '#38bdf8');
+    leftCrystal.addColorStop(1, '#0369a1');
+    ctx.fillStyle = leftCrystal;
+    ctx.strokeStyle = '#090b0f';
+    ctx.lineWidth = 1.15;
+    ctx.beginPath();
+    ctx.moveTo(-10, -1);
+    ctx.lineTo(-5.5, -34);
+    ctx.lineTo(0, -45);
+    ctx.lineTo(0, -1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    const rightCrystal = ctx.createLinearGradient(0, -42, 9, 0);
+    rightCrystal.addColorStop(0, '#0284c7');
+    rightCrystal.addColorStop(1, '#1e1b4b');
+    ctx.fillStyle = rightCrystal;
+    ctx.beginPath();
+    ctx.moveTo(0, -1);
+    ctx.lineTo(0, -45);
+    ctx.lineTo(5.5, -34);
+    ctx.lineTo(10, -1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Twin side crystal buttress shards
+    for (const sx of [-12, 12]) {
+      ctx.fillStyle = sx < 0 ? '#7dd3fc' : '#1d4ed8';
+      ctx.beginPath();
+      ctx.moveTo(sx * 0.55, -1);
+      ctx.lineTo(sx, -17);
+      ctx.lineTo(sx * 1.18, -1);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Glowing arcane spire slit windows
+    ctx.fillStyle = '#e0f2fe';
+    for (let wy = -33; wy <= -11; wy += 6.5) {
+      ctx.fillRect(-1.1, wy, 2.2, 3.6);
+    }
+
+    // Counter-rotating gilded & sapphire armillary astrolabe rings
+    const rot = timeMs * 0.0018;
+    ctx.strokeStyle = `rgba(56, 189, 248, ${0.9 * pulse})`;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.ellipse(0, -25, 17.5, 6, rot * 0.42, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = `rgba(250, 204, 21, ${0.85 * pulse})`;
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.ellipse(0, -25, 15, 5.2, -rot * 0.52, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Orbiting energy node on the astrolabe ring
+    const orbX = Math.cos(rot * 1.4) * 16.5;
+    const orbY = -25 + Math.sin(rot * 1.4) * 5.2;
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.arc(orbX, orbY, 2.1, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Levitating faceted diamond summit prism
+    const gemY = -50 + floatBob;
+    ctx.fillStyle = '#f0f9ff';
+    ctx.strokeStyle = '#0284c7';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, gemY - 5);
+    ctx.lineTo(3.8, gemY);
+    ctx.lineTo(0, gemY + 5);
+    ctx.lineTo(-3.8, gemY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    // Crown of Thalmorin: Imperial marble triumphal citadel + floating sovereign crown
+    const royalAura = ctx.createRadialGradient(0, -34, 3, 0, -34, 24);
+    royalAura.addColorStop(0, `rgba(250, 204, 21, ${0.35 * pulse})`);
+    royalAura.addColorStop(0.6, `rgba(192, 132, 252, ${0.18 * pulse})`);
+    royalAura.addColorStop(1, 'rgba(192, 132, 252, 0)');
+    ctx.fillStyle = royalAura;
+    ctx.beginPath();
+    ctx.arc(0, -34, 24, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Stepped marble fortress dais & crimson royal stair runner
+    ctx.fillStyle = '#334155';
+    ctx.strokeStyle = '#090b0f';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.roundRect(-22, -3, 44, 10, 2.5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(-21, -2.5, 42, 2);
+    ctx.fillStyle = '#be123c';
+    ctx.fillRect(-4, -2, 8, 9);
+
+    // Twin royal white-marble flanking towers with sapphire spire roofs
+    for (const tx of [-13.5, 13.5]) {
+      const twGrad = ctx.createLinearGradient(tx - 5, -24, tx + 5, -2);
+      twGrad.addColorStop(0, '#f8fafc');
+      twGrad.addColorStop(1, '#94a3b8');
+      ctx.fillStyle = twGrad;
+      ctx.strokeStyle = '#090b0f';
+      ctx.lineWidth = 1.15;
+      ctx.fillRect(tx - 4.8, -24, 9.6, 22);
+      ctx.strokeRect(tx - 4.8, -24, 9.6, 22);
+
+      // Gold tower belt + sapphire pointed roof
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(tx - 5.4, -25.5, 10.8, 2.2);
+      ctx.fillStyle = '#1e3a8a';
+      ctx.beginPath();
+      ctx.moveTo(tx - 5.2, -25.5);
+      ctx.lineTo(tx, -34.5);
+      ctx.lineTo(tx + 5.2, -25.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Central gilded sanctuary cathedral hall + royal violet portal
+    const sanctGrad = ctx.createLinearGradient(-8, -22, 8, -2);
+    sanctGrad.addColorStop(0, '#fde047');
+    sanctGrad.addColorStop(0.55, '#d97706');
+    sanctGrad.addColorStop(1, '#78350f');
+    ctx.fillStyle = sanctGrad;
+    ctx.fillRect(-8.8, -22, 17.6, 20);
+    ctx.strokeRect(-8.8, -22, 17.6, 20);
+
+    // Rose window & arched royal gate
+    ctx.fillStyle = '#c084fc';
+    ctx.beginPath();
+    ctx.arc(0, -17.2, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#2e1065';
+    ctx.beginPath();
+    ctx.roundRect(-4.2, -13, 8.4, 11, [4.2, 4.2, 0, 0]);
+    ctx.fill();
+
+    // Floating Bejeweled Sovereign Crown above the citadel
+    const crownY = -39 + floatBob;
+    ctx.fillStyle = '#fef08a';
+    ctx.strokeStyle = '#78350f';
+    ctx.lineWidth = 1.15;
+    ctx.beginPath();
+    ctx.moveTo(-10.5, crownY + 5.5);
+    ctx.lineTo(-12.5, crownY - 5);
+    ctx.lineTo(-5.5, crownY - 0.5);
+    ctx.lineTo(0, crownY - 8.5);
+    ctx.lineTo(5.5, crownY - 0.5);
+    ctx.lineTo(12.5, crownY - 5);
+    ctx.lineTo(10.5, crownY + 5.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Crown jewels (amethyst + sapphire + ruby)
+    ctx.fillStyle = '#a855f7';
+    ctx.beginPath();
+    ctx.arc(0, crownY + 1.2, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.arc(-5.5, crownY + 1.8, 1.4, 0, Math.PI * 2);
+    ctx.arc(5.5, crownY + 1.8, 1.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawAbyssalRiftPortal(
+  ctx: CanvasRenderingContext2D,
+  portal: AbyssalRiftPortal,
+  x: number,
+  y: number,
+  timeMs: number
+) {
+  ctx.save();
+  ctx.translate(x, y);
+
+  const pulse = 0.72 + 0.28 * Math.sin(timeMs * 0.006 + portal.col);
+  const spin = timeMs * 0.003;
+
+  // Scorched abyssal crater & magma-violet fissures
+  const craterGrad = ctx.createRadialGradient(0, 3, 2, 0, 3, 28);
+  craterGrad.addColorStop(0, 'rgba(192, 38, 211, 0.58)');
+  craterGrad.addColorStop(0.55, 'rgba(30, 8, 44, 0.88)');
+  craterGrad.addColorStop(1, 'rgba(10, 5, 16, 0)');
+  ctx.fillStyle = craterGrad;
+  ctx.beginPath();
+  ctx.ellipse(0, 3, 27, 13, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Jagged obsidian monolith fangs flanking the tear
+  ctx.fillStyle = '#1e102f';
+  ctx.strokeStyle = '#9333ea';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.moveTo(-19, 3);
+  ctx.lineTo(-14, -14);
+  ctx.lineTo(-8, 1);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(19, 3);
+  ctx.lineTo(14, -14);
+  ctx.lineTo(8, 1);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Swirling dimensional Rift vortex
+  const vortexGrad = ctx.createRadialGradient(0, -14, 2, 0, -14, 17);
+  vortexGrad.addColorStop(0, '#fdf4ff');
+  vortexGrad.addColorStop(0.32, '#e879f9');
+  vortexGrad.addColorStop(0.68, '#7e22ce');
+  vortexGrad.addColorStop(1, '#1e0538');
+  ctx.fillStyle = vortexGrad;
+  ctx.strokeStyle = `rgba(244, 114, 182, ${0.85 * pulse})`;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.ellipse(0, -14, 11.5 * (0.94 + 0.08 * pulse), 18.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Orbiting rune shards
+  ctx.fillStyle = '#f0abfc';
+  for (let i = 0; i < 3; i++) {
+    const a = spin + (i * Math.PI * 2) / 3;
+    const sx = Math.cos(a) * 15;
+    const sy = -14 + Math.sin(a) * 6;
+    ctx.beginPath();
+    ctx.arc(sx, sy, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Rift Portal HP Bar
+  const bw = 38;
+  const bh = 4.6;
+  const bx = -bw / 2;
+  const by = -38;
+  const ratio = Math.max(0, Math.min(1, portal.hp / portal.maxHp));
+  ctx.fillStyle = '#07040c';
+  ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
+  ctx.fillStyle = '#2e104d';
+  ctx.fillRect(bx, by, bw, bh);
+  ctx.fillStyle = '#e879f9';
+  ctx.fillRect(bx, by, bw * ratio, bh);
+
+  ctx.restore();
+}
+

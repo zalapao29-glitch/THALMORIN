@@ -1,5 +1,9 @@
-import { Compass, Handshake, LockOpen, Shield, Swords, X } from 'lucide-react';
+import { Award, Compass, Crown, Flame, Handshake, LockOpen, Shield, Swords, X } from 'lucide-react';
+import { getDifficultyConfig } from '../data/difficulty';
+import { DOCTRINES, getDoctrineTierForEra } from '../data/doctrines';
 import {
+  CRISIS_COMMON_THREAT_BONUS,
+  getDiplomaticRelationship,
   getPeaceTreatyTerms,
   getRelation,
   getRelativeStrengthLabel,
@@ -33,6 +37,8 @@ export function DiplomacyModal({
   if (!open) return null;
 
   const playerState = world.factions[world.playerFaction];
+  const crisisActive = Boolean(world.crisis?.triggered && !world.crisis.resolved);
+  const diffCfg = getDifficultyConfig(world.difficulty);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
@@ -60,6 +66,56 @@ export function DiplomacyModal({
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Player Doctrine Alignment & Difficulty Summary */}
+        <div className="px-4 py-2 sm:px-5 bg-[#11151d] border-b border-[#3a3122] flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
+          <div className="flex items-center gap-2 text-[#d6cbb3]">
+            <Crown className="w-3.5 h-3.5 text-[#e2be73] shrink-0" />
+            {playerState.doctrine ? (
+              <span>
+                Your Doctrine:{' '}
+                <strong style={{ color: DOCTRINES[playerState.doctrine].accentHex }}>
+                  {DOCTRINES[playerState.doctrine].name}
+                </strong>{' '}
+                <span className="text-[#9ca3af]">
+                  (Opposes {DOCTRINES[DOCTRINES[playerState.doctrine].opposedTo].name})
+                </span>
+              </span>
+            ) : (
+              <span className="text-[#9ca3af]">
+                {playerState.era >= 2
+                  ? 'Adopt a Doctrine to gain +30 Relations & +35% Trade with Kindred realms.'
+                  : 'Doctrines unlock in Era II (+30 Kindred Relations / -25 Opposing).'}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 font-mono-num whitespace-nowrap">
+            <Award className="w-3.5 h-3.5 shrink-0" style={{ color: diffCfg.accentHex }} />
+            <span className="font-display font-bold" style={{ color: diffCfg.accentHex }}>
+              {diffCfg.name}
+            </span>
+            <span className="text-[#9ca3af]">
+              · AI {diffCfg.aiYieldPct}% Yields
+              {diffCfg.aiCombatPct > 0 ? ` · +${diffCfg.aiCombatPct}% Combat` : ''}
+            </span>
+          </div>
+        </div>
+
+        {/* Common Threat Banner during Endgame Crisis */}
+        {crisisActive && (
+          <div className="px-4 py-2 sm:px-5 bg-[#1b1029] border-b border-[#9333ea]/60 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
+            <div className="flex items-center gap-2 text-[#e9d5ff]">
+              <Flame className="w-3.5 h-3.5 text-[#e879f9] shrink-0" />
+              <span>
+                <strong className="font-display uppercase tracking-wider text-[#f3e8ff]">
+                  The Abyssal Rift:
+                </strong>{' '}
+                +{CRISIS_COMMON_THREAT_BONUS} Common Threat diplomacy across all realms (50% cheaper peace · 2-turn war minimum).
+              </span>
+            </div>
+          </div>
+        )}
 
         {/* Feedback Banner */}
         {feedbackMsg && (
@@ -122,6 +178,10 @@ export function DiplomacyModal({
 
             const isAtWar = rel.status === 'war';
             const strengthLabel = getRelativeStrengthLabel(world, world.playerFaction, fid);
+            const relSummary = getDiplomaticRelationship(world, world.playerFaction, fid);
+            const docDef = fState.doctrine ? DOCTRINES[fState.doctrine] : null;
+            const docTier = fState.doctrine ? getDoctrineTierForEra(fState.era) : 0;
+            const tierLabel = docTier === 1 ? 'I' : docTier === 2 ? 'II' : docTier === 3 ? 'III' : '';
             const peaceTerms = isAtWar
               ? getPeaceTreatyTerms(world, world.playerFaction, fid)
               : null;
@@ -133,6 +193,17 @@ export function DiplomacyModal({
                 : strengthLabel === 'Weaker'
                 ? 'text-[#f87171]'
                 : 'text-[#e2be73]';
+
+            const relBadgeColor =
+              relSummary.score >= 25
+                ? 'text-[#6ee7b7] border-[#10b981]/50 bg-[#0d241c]'
+                : relSummary.score >= 5
+                ? 'text-[#7dd3fc] border-[#38bdf8]/45 bg-[#0f2230]'
+                : relSummary.score <= -25
+                ? 'text-[#fca5a5] border-[#dc2626]/60 bg-[#2d1216]'
+                : relSummary.score <= -5
+                ? 'text-[#fdba74] border-[#ea580c]/50 bg-[#2b1810]'
+                : 'text-[#cbd5e1] border-[#475569] bg-[#161c26]';
 
             return (
               <div
@@ -171,6 +242,19 @@ export function DiplomacyModal({
                             Open Borders
                           </span>
                         )}
+                        <span
+                          title={
+                            relSummary.factors.length > 0
+                              ? relSummary.factors
+                                  .map((fac) => `${fac.label} (${fac.delta >= 0 ? '+' : ''}${fac.delta})`)
+                                  .join(' · ')
+                              : 'Neutral diplomatic standing'
+                          }
+                          className={`px-2 py-0.5 rounded-xs text-[10px] font-mono-num font-bold border ${relBadgeColor}`}
+                        >
+                          {relSummary.label} ({relSummary.score >= 0 ? '+' : ''}
+                          {relSummary.score})
+                        </span>
                       </div>
 
                       <div className="flex items-center gap-2 text-[11px] sm:text-xs text-[#9ca3af] font-mono-num mt-1 flex-wrap">
@@ -183,6 +267,45 @@ export function DiplomacyModal({
                         <span>
                           You are <strong className={strengthColor}>{strengthLabel}</strong>
                         </span>
+                      </div>
+
+                      {/* Chosen Doctrine Badge & Alignment Note */}
+                      <div className="flex items-center gap-2 mt-1.5 flex-wrap">
+                        {docDef ? (
+                          <span
+                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-xs text-[10px] font-display font-bold uppercase tracking-wider border"
+                            style={{
+                              borderColor: docDef.borderHex,
+                              backgroundColor: docDef.surfaceHex,
+                              color: docDef.accentHex,
+                            }}
+                          >
+                            <Crown className="w-3 h-3 shrink-0" />
+                            <span>
+                              {docDef.name} · Tier {tierLabel}
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs text-[10px] font-display uppercase tracking-wider border border-[#2d3542] bg-[#0c1017] text-[#64748b]">
+                            No Doctrine
+                          </span>
+                        )}
+
+                        {relSummary.doctrineAlignment === 'same' && (
+                          <span className="text-[11px] font-semibold text-[#6ee7b7]">
+                            +30 Kindred Doctrine · +35% Trade
+                          </span>
+                        )}
+                        {relSummary.doctrineAlignment === 'opposed' && (
+                          <span className="text-[11px] font-semibold text-[#fca5a5]">
+                            -25 Opposing Doctrine
+                          </span>
+                        )}
+                        {crisisActive && (
+                          <span className="text-[11px] font-semibold text-[#d8b4fe]">
+                            +{CRISIS_COMMON_THREAT_BONUS} Common Threat
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -242,7 +365,7 @@ export function DiplomacyModal({
                           </button>
                           <span className="text-[10px] font-mono-num text-[#9ca3af]">
                             {!peaceTerms.canOffer
-                              ? `War ${peaceTerms.turnsAtWar}/3 turns`
+                              ? `War ${peaceTerms.turnsAtWar}/${crisisActive ? 2 : 3} turns`
                               : peaceTerms.reason
                               ? peaceTerms.reason
                               : peaceTerms.tributeCost === 0

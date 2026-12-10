@@ -12,6 +12,8 @@ interface UnitPortraitCanvasProps {
   veterancy?: number;
   isMinion?: boolean;
   isRogue?: boolean;
+  isVoid?: boolean;
+  voidTier?: 'fiend' | 'dreadlord';
   size?: number;
 }
 
@@ -24,6 +26,8 @@ export function UnitPortraitCanvas({
   veterancy = 0,
   isMinion = false,
   isRogue = false,
+  isVoid = false,
+  voidTier,
   size = 56,
 }: UnitPortraitCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -51,6 +55,8 @@ export function UnitPortraitCanvas({
       id: 'preview',
       factionId,
       isRogue,
+      isVoid,
+      voidTier,
       slot,
       col: 0,
       row: 0,
@@ -70,7 +76,7 @@ export function UnitPortraitCanvas({
     const portraitScale = slot === 'unique' ? size / 77 : size / 70;
     const baselineY = slot === 'unique' ? size * 0.77 : size * 0.74;
     drawUnitToken(ctx, size / 2, baselineY, mockUnit, era, false, 0, portraitScale, true);
-  }, [factionId, era, slot, hp, maxHp, veterancy, isMinion, isRogue, size, spriteTick]);
+  }, [factionId, era, slot, hp, maxHp, veterancy, isMinion, isRogue, isVoid, voidTier, size, spriteTick]);
 
   return (
     <canvas

@@ -1,13 +1,16 @@
-import { Shield, Swords, Sparkles, Compass, Play } from 'lucide-react';
+import { Shield, Swords, Sparkles, Compass, Play, Award } from 'lucide-react';
+import { DIFFICULTY_LIST } from '../data/difficulty';
 import { ERA_ROMAN, FACTION_LIST } from '../game/factions';
 import { SaveMetadata } from '../game/saveLoad';
-import { Era, FactionId } from '../game/types';
+import { DifficultyTier, Era, FactionId } from '../game/types';
 import { soundEngine } from '../game/audio';
 import { FactionSpritePreview } from './FactionSpritePreview';
 
 interface FactionSelectProps {
   selectedFaction: FactionId;
   onSelectFaction: (id: FactionId) => void;
+  selectedDifficulty: DifficultyTier;
+  onSelectDifficulty: (tier: DifficultyTier) => void;
   onStartCampaign: () => void;
   autoSaveMeta: SaveMetadata | null;
   onContinueCampaign: () => void;
@@ -18,6 +21,8 @@ interface FactionSelectProps {
 export function FactionSelect({
   selectedFaction,
   onSelectFaction,
+  selectedDifficulty,
+  onSelectDifficulty,
   onStartCampaign,
   autoSaveMeta,
   onContinueCampaign,
@@ -27,7 +32,7 @@ export function FactionSelect({
   const eras: Era[] = [1, 2, 3, 4, 5];
 
   return (
-    <div className="h-dvh w-screen overflow-hidden bg-[#0a0d12] flex flex-col justify-between px-3.5 py-3 sm:px-6 sm:py-5 select-none">
+    <div className="h-dvh w-screen overflow-hidden bg-[#0a0d12] flex flex-col justify-between px-3.5 py-3 sm:px-6 sm:py-4 select-none">
       {/* Atmospheric subtle radial lighting */}
       <div
         className="pointer-events-none fixed inset-0 opacity-45"
@@ -38,9 +43,9 @@ export function FactionSelect({
       />
 
       {/* Header */}
-      <header className="relative z-10 flex items-end justify-between border-b border-[#594726]/70 pb-3.5 max-w-[1360px] w-full mx-auto">
+      <header className="relative z-10 flex items-end justify-between border-b border-[#594726]/70 pb-3 max-w-[1360px] w-full mx-auto shrink-0">
         <div>
-          <h1 className="font-display text-3xl md:text-4xl font-extrabold tracking-[0.16em] text-[#f0d699] drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]">
+          <h1 className="font-display text-2xl sm:text-3xl md:text-4xl font-extrabold tracking-[0.16em] text-[#f0d699] drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]">
             THALMORIN
           </h1>
           <p className="text-xs md:text-sm text-[#a89f8c] mt-0.5 tracking-wide">
@@ -61,9 +66,69 @@ export function FactionSelect({
         </div>
       </header>
 
-      {/* 6 Factions Grid */}
-      <main className="relative z-10 flex-1 min-h-0 max-w-[1360px] w-full mx-auto py-3 sm:py-4 flex flex-col lg:justify-center overflow-y-auto lg:overflow-hidden">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-3.5 lg:h-full lg:max-h-[660px]">
+      {/* Main Content: Difficulty Selector + 6 Factions Grid */}
+      <main className="relative z-10 flex-1 min-h-0 max-w-[1360px] w-full mx-auto py-2.5 sm:py-3 flex flex-col gap-2.5 sm:gap-3 overflow-y-auto lg:overflow-hidden">
+        {/* 4-Tier Difficulty Selector */}
+        <section
+          aria-label="Campaign Difficulty"
+          className="shrink-0 iron-panel rounded-xs border border-[#594726] p-2 sm:p-2.5"
+        >
+          <div className="flex flex-col lg:flex-row lg:items-center gap-2 lg:gap-3">
+            <div className="flex items-center gap-2 shrink-0 px-1">
+              <Award className="w-4 h-4 text-[#e2be73] shrink-0" />
+              <span className="font-display text-xs font-bold uppercase tracking-wider text-[#f0d699]">
+                Difficulty
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 flex-1">
+              {DIFFICULTY_LIST.map((tier) => {
+                const active = selectedDifficulty === tier.id;
+                return (
+                  <button
+                    key={tier.id}
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      onSelectDifficulty(tier.id);
+                    }}
+                    style={
+                      active
+                        ? {
+                            borderColor: tier.borderHex,
+                            backgroundColor: tier.surfaceHex,
+                          }
+                        : undefined
+                    }
+                    className={`min-h-[44px] px-2.5 py-1.5 rounded-xs border text-left transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-[#e2be73] ${
+                      active
+                        ? 'shadow-[0_0_14px_rgba(197,155,73,0.18)]'
+                        : 'border-[#322c22] bg-[#10141c] hover:border-[#6b532b] hover:bg-[#151a24]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className="font-display text-xs sm:text-sm font-bold tracking-wide whitespace-nowrap"
+                        style={{ color: active ? tier.accentHex : '#e8e1d1' }}
+                      >
+                        {tier.name}
+                      </span>
+                      <span className="font-mono-num text-[10px] sm:text-[11px] font-semibold text-[#cbd5e1] whitespace-nowrap">
+                        AI {tier.aiYieldPct}%
+                        {tier.aiCombatPct > 0 ? ` · +${tier.aiCombatPct}% Str` : ''}
+                      </span>
+                    </div>
+                    <div className="text-[10px] sm:text-[11px] text-[#9ca3af] truncate mt-0.5">
+                      {tier.startingSummary}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3 lg:flex-1 lg:min-h-0">
           {FACTION_LIST.map((faction) => {
             const isSelected = selectedFaction === faction.id;
             return (
@@ -74,7 +139,7 @@ export function FactionSelect({
                   soundEngine.playUiClick();
                   onSelectFaction(faction.id);
                 }}
-                className={`text-left rounded-xs p-4 transition-all duration-150 flex flex-col justify-between cursor-pointer focus-visible:outline-2 focus-visible:outline-[#e2be73] ${
+                className={`text-left rounded-xs p-3.5 sm:p-4 transition-all duration-150 flex flex-col justify-between cursor-pointer focus-visible:outline-2 focus-visible:outline-[#e2be73] ${
                   isSelected
                     ? 'iron-panel border-2 border-[#c59b49] shadow-[0_0_24px_rgba(197,155,73,0.22)]'
                     : 'bg-[#12161e]/95 border border-[#3a3326] hover:border-[#785e30] hover:bg-[#171d27]'
@@ -82,13 +147,13 @@ export function FactionSelect({
               >
                 <div>
                   {/* Faction Banner Title */}
-                  <div className="flex items-center justify-between gap-2.5 pb-2.5 border-b border-[#3a3326]/80">
+                  <div className="flex items-center justify-between gap-2.5 pb-2 border-b border-[#3a3326]/80">
                     <div className="flex items-center gap-3 min-w-0">
                       <FactionSpritePreview
                         factionId={faction.id}
                         glowColor={faction.colorGlow}
                         softColor={faction.colorSoft}
-                        size={52}
+                        size={48}
                       />
                       <div className="min-w-0">
                         <h2
@@ -108,12 +173,12 @@ export function FactionSelect({
                   </div>
 
                   {/* Passive Trait */}
-                  <div className="mt-2.5 flex items-start gap-2">
+                  <div className="mt-2 flex items-start gap-2">
                     <Shield
                       className="w-3.5 h-3.5 mt-0.5 shrink-0"
                       style={{ color: faction.colorGlow }}
                     />
-                    <p className="text-xs leading-relaxed text-[#d1d5db]">
+                    <p className="text-xs leading-snug text-[#d1d5db]">
                       <span className="font-semibold text-[#ede5d2]">{faction.traitTitle}:</span>{' '}
                       {faction.traitDescription}
                     </p>
@@ -121,7 +186,7 @@ export function FactionSelect({
                 </div>
 
                 {/* 5-Era Evolution Roster */}
-                <div className="mt-3 pt-2.5 border-t border-[#312b21] space-y-1">
+                <div className="mt-2.5 pt-2 border-t border-[#312b21] space-y-1">
                   {eras.map((era) => {
                     const roster = faction.units[era];
                     const rosterNames = roster.map((u) => u.name).join(' / ');

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { FolderOpen, Save, Sparkles, Trash2, X } from 'lucide-react';
+import { getDifficultyConfig } from '../data/difficulty';
 import { ERA_ROMAN, FACTIONS } from '../game/factions';
 import { soundEngine } from '../game/audio';
 import { WorldState } from '../game/engine';
@@ -115,11 +116,24 @@ export function SaveLoadModal({
       <div className="iron-panel rounded-xs border-2 border-[#785e30] w-full max-w-[560px] max-h-[90dvh] flex flex-col overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-[#594726] bg-[#10141c]">
-          <div className="flex items-center gap-2.5">
-            <Save className="w-4 h-4 text-[#e2be73]" />
-            <h2 className="font-display text-sm sm:text-base font-bold tracking-wider uppercase text-[#f0d699]">
-              Campaign Chronology (Save / Load)
-            </h2>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Save className="w-4 h-4 text-[#e2be73] shrink-0" />
+            <div className="min-w-0">
+              <h2 className="font-display text-sm sm:text-base font-bold tracking-wider uppercase text-[#f0d699] truncate">
+                Campaign Chronology (Save / Load)
+              </h2>
+              <p className="text-[11px] text-[#9ca3af] font-mono-num">
+                Active Difficulty:{' '}
+                <strong style={{ color: getDifficultyConfig(world.difficulty).accentHex }}>
+                  {getDifficultyConfig(world.difficulty).name}
+                </strong>{' '}
+                (AI {getDifficultyConfig(world.difficulty).aiYieldPct}% Yields
+                {getDifficultyConfig(world.difficulty).aiCombatPct > 0
+                  ? ` · +${getDifficultyConfig(world.difficulty).aiCombatPct}% Combat`
+                  : ''}
+                )
+              </p>
+            </div>
           </div>
           <button
             type="button"
@@ -169,7 +183,7 @@ export function SaveLoadModal({
                     </span>
                   </div>
                   <div className="text-[11px] text-[#a89f8c] font-mono-num mt-0.5">
-                    {autoMeta.citiesCount} Strongholds · Seed {autoMeta.seedCode}
+                    {autoMeta.citiesCount} Strongholds · {getDifficultyConfig(autoMeta.difficulty).name} · Seed {autoMeta.seedCode}
                   </div>
                 </div>
                 <button
@@ -223,7 +237,7 @@ export function SaveLoadModal({
                         />
                         <span className="font-semibold">{meta.factionName}</span>
                         <span className="font-mono-num text-[#cbd5e1]">
-                          Turn {meta.turn} · Era {ERA_ROMAN[meta.era]} · {meta.citiesCount}C
+                          Turn {meta.turn} · Era {ERA_ROMAN[meta.era]} · {meta.citiesCount}C · {getDifficultyConfig(meta.difficulty).name}
                         </span>
                       </div>
                     )}

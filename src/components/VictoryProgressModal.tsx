@@ -160,9 +160,11 @@ export function VictoryProgressModal({
               <div className="px-3.5 py-2.5 rounded-xs border border-[#3a3020] bg-[#11151d] text-xs text-[#b8a98a] flex flex-wrap items-center justify-between gap-2">
                 <span>
                   Empire Score = <strong className="text-[#f3ecdd]">Cities</strong> (×100) +{' '}
-                  <strong className="text-[#f3ecdd]">Population</strong> (×25) +{' '}
+                  <strong className="text-[#f3ecdd]">Pop</strong> (×25) +{' '}
                   <strong className="text-[#f3ecdd]">Techs</strong> (×30) +{' '}
-                  <strong className="text-[#f3ecdd]">Military Power</strong>
+                  <strong className="text-[#f3ecdd]">Military</strong> +{' '}
+                  <strong className="text-[#f4d791]">Wonders</strong> (+150–300) +{' '}
+                  <strong className="text-[#d8b4fe]">Rifts</strong> (×200)
                 </span>
               </div>
 
@@ -252,6 +254,13 @@ export function VictoryProgressModal({
                               <span>Pop: {entry.breakdown.totalPopulation}</span>
                               <span>Techs: {entry.breakdown.techsCount}/35</span>
                               <span>Military: {entry.breakdown.militaryPower}</span>
+                              <span className="text-[#f4d791]">
+                                Wonders: {entry.breakdown.wondersCount}
+                                {entry.breakdown.wondersScore > 0 ? ` (+${entry.breakdown.wondersScore})` : ''}
+                              </span>
+                              <span className="text-[#d8b4fe]">
+                                Rifts: {entry.breakdown.riftsDestroyed}
+                              </span>
                             </div>
                           </div>
                         </div>
@@ -278,8 +287,16 @@ export function VictoryProgressModal({
                 <strong className="font-display uppercase tracking-wider text-[#fca5a5]">
                   Domination Victory:
                 </strong>{' '}
-                Control all {startingCapitals.length} original starting capitals (or be the last realm holding cities).
+                {startingCapitals.length > 0
+                  ? `Control all ${startingCapitals.length} realm capitals (or be the last realm holding cities).`
+                  : 'Found your Capital first, then capture all realm capitals (or eliminate all rival realms).'}
               </div>
+
+              {startingCapitals.length === 0 && (
+                <div className="p-4 rounded-xs border border-[#333a48] bg-[#10141c] text-xs text-[#b0a48e]">
+                  No capitals have been founded yet. Command your starting Settler to establish your realm&apos;s Capital.
+                </div>
+              )}
 
               {/* Capital Holdings Breakdown */}
               <div className="space-y-2.5">

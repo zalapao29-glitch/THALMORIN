@@ -8,6 +8,15 @@ export type FactionId =
 
 export type Era = 1 | 2 | 3 | 4 | 5;
 
+export type DifficultyTier = 'squire' | 'knight' | 'warlord' | 'emperor';
+
+export type WonderId =
+  | 'sunstone_monolith'
+  | 'grand_colosseum'
+  | 'golden_bazaar'
+  | 'aether_spire'
+  | 'crown_of_thalmorin';
+
 export type TerrainType = 'plains' | 'forest' | 'mountain' | 'water' | 'marsh' | 'city';
 
 export type UnitSlot =
@@ -17,7 +26,9 @@ export type UnitSlot =
   | 'siege'
   | 'unique'
   | 'settler'
-  | 'builder';
+  | 'builder'
+  | 'caravan'
+  | 'trade_ship';
 
 export type TileImprovementType = 'farm' | 'mine' | 'mana_shrine';
 
@@ -75,6 +86,8 @@ export interface UnitBlueprint {
   rootsTarget?: boolean;
   ignoresTerrain?: boolean;
   aoeSplash?: number;
+  tradeRange?: number;
+  tradeYieldMult?: number;
 }
 
 export interface FactionDef {
@@ -94,6 +107,23 @@ export interface HexCoord {
   row: number;
 }
 
+export interface ActiveWonderProject {
+  wonderId: WonderId;
+  turnsDone: number;
+  turnsRequired: number;
+  goldInvested: number;
+}
+
+export interface CompletedWonderRecord {
+  wonderId: WonderId;
+  owner: FactionId;
+  cityId: string;
+  cityName: string;
+  col: number;
+  row: number;
+  completedTurn: number;
+}
+
 export interface CityData {
   id: string;
   name: string;
@@ -107,7 +137,10 @@ export interface CityData {
   population: number;
   food: number;
   foodNeeded: number;
+  borderProgress?: number;
+  borderNeeded?: number;
   building: CityBuildingId | null;
+  activeWonder?: ActiveWonderProject | null;
   isCapital: boolean;
   originalOwner?: FactionId | null;
 }
@@ -143,9 +176,12 @@ export interface HexTile {
   terrain: TerrainType;
   elevation: number;
   hasBridge?: boolean;
+  hasRoad?: boolean;
+  roadFactionId?: FactionId | null;
   owner?: FactionId | null;
   ownerCityId?: string | null;
   improvement?: TileImprovementType | null;
+  wonderId?: WonderId | null;
   hasRuin?: boolean;
   rogueCamp?: RogueCampData | null;
   seed: number;
@@ -155,6 +191,8 @@ export interface UnitInstance {
   id: string;
   factionId: FactionId;
   isRogue?: boolean;
+  isVoid?: boolean;
+  voidTier?: 'fiend' | 'dreadlord';
   era?: Era;
   slot: UnitSlot;
   col: number;
@@ -179,6 +217,27 @@ export interface UnitInstance {
   rooted?: boolean;
   abilityCooldown?: number;
   atkTrainingMult?: number;
+  activeTradeRouteId?: string | null;
+}
+
+export interface TradeRoute {
+  id: string;
+  owner: FactionId;
+  unitId: string;
+  originCityId: string;
+  destCityId: string;
+  isNaval: boolean;
+  isDomestic: boolean;
+  path: HexCoord[];
+  pathIndex: number;
+  direction: 1 | -1;
+  goldPerTurn: number;
+  sciencePerTurn: number;
+  foodPerTurn: number;
+  productionPerTurn: number;
+  distance: number;
+  diversityCount: number;
+  establishedTurn: number;
 }
 
 export interface MoveAnim {
@@ -191,6 +250,14 @@ export interface MoveAnim {
   duration: number;
 }
 
+export type DoctrineId =
+  | 'crimson_crusade'
+  | 'arcane_ascendancy'
+  | 'golden_mercantile'
+  | 'iron_bastion';
+
+export type DoctrineTier = 0 | 1 | 2 | 3;
+
 export interface FactionState {
   id: FactionId;
   isPlayer: boolean;
@@ -201,12 +268,53 @@ export interface FactionState {
   activeTechId: string | null;
   activeTechProgress: number;
   researchedTechIds: string[];
+  doctrine: DoctrineId | null;
   kills: number;
   citiesCaptured: number;
   citiesFounded: number;
+  riftsDestroyed?: number;
   ascensionCityId: string | null;
   ascensionProgress: number;
   ascensionCompleted: boolean;
+}
+
+export interface AbyssalRiftPortal {
+  id: string;
+  col: number;
+  row: number;
+  hp: number;
+  maxHp: number;
+  defense: number;
+  lastSpawnTurn: number;
+  totalSpawned: number;
+}
+
+export interface EndgameCrisisState {
+  triggered: boolean;
+  resolved: boolean;
+  triggeredTurn: number | null;
+  initialCount: number;
+  portals: AbyssalRiftPortal[];
+}
+
+export type GlobalAnnouncementKind =
+  | 'wonder_started'
+  | 'wonder_completed'
+  | 'wonder_refund'
+  | 'crisis_erupted'
+  | 'rift_sealed'
+  | 'crisis_resolved';
+
+export interface GlobalAnnouncement {
+  id: string;
+  kind: GlobalAnnouncementKind;
+  title: string;
+  subtitle: string;
+  factionId?: FactionId;
+  wonderId?: WonderId;
+  col?: number;
+  row?: number;
+  turn: number;
 }
 
 export interface ProjectileAnim {
@@ -251,6 +359,7 @@ export interface DiplomacyRelation {
   warStartTurn: number | null;
   peaceSignedTurn: number | null;
   openBorders: boolean;
+  trespassPenalty?: number;
 }
 
 export type VictoryType = 'domination' | 'science' | 'economic';

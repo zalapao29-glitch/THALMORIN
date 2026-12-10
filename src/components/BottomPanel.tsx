@@ -3,6 +3,7 @@ import {
   Award,
   Building2,
   Check,
+  Compass,
   Construction,
   Crosshair,
   Footprints,
@@ -10,6 +11,7 @@ import {
   HeartPulse,
   Landmark,
   Lock,
+  Route,
   Shield,
   SkipForward,
   Sparkles,
@@ -17,11 +19,14 @@ import {
   Swords,
 } from 'lucide-react';
 import { CITY_BUILDINGS } from '../data/techTreeData';
+import { WONDER_BY_ID } from '../data/wonders';
 import {
   ASCENSION_GOLD_COST,
   ASCENSION_SCIENCE_COST,
   BRIDGE_BUILD_GOLD_COST,
-  BuilderTileAction,
+  BuilderImprovementStatus,
+  getCityBorderGain,
+  getCityBuildingOrCivilianCost,
   getCityDefenseUpgradeCost,
   getCityGoldUpgradeCost,
   getCityOutput,
@@ -29,17 +34,28 @@ import {
   getUnitBlueprintForUnit,
   getUnlockedBuildings,
   PROMOTION_DEFS,
+  RIFT_DESTROY_GOLD,
+  RIFT_DESTROY_SCIENCE,
+  RIFT_DESTROY_SCORE,
 } from '../game/engine';
 import { computeTechBonuses, ERA_ROMAN, FACTIONS } from '../game/factions';
-import { getFactionTerrainTag, getTerrainDefenseBonus } from '../game/hexMath';
 import {
+  getFactionTerrainTag,
+  getTerrainDefenseBonus,
+  isCivilianUnit as checkIsCivilianUnit,
+  isTraderUnit,
+} from '../game/hexMath';
+import {
+  AbyssalRiftPortal,
   CityBuildingId,
   CityData,
+  CompletedWonderRecord,
   Era,
   FactionId,
   FactionState,
   HexTile,
   PromotionId,
+  TradeRoute,
   UnitInstance,
   UnitSlot,
   VisibilityState,
@@ -58,13 +74,18 @@ interface BottomPanelProps {
   garrisonedUnit: UnitInstance | null;
   factions: Record<FactionId, FactionState>;
   ownedCities: CityData[];
+  tradeRoutes: TradeRoute[];
+  wonders?: CompletedWonderRecord[];
+  rifts?: AbyssalRiftPortal[];
+  originCityForTrader: CityData | null;
   readyUnitsCount: number;
   bridgeableCount: number;
   isBridgeMode: boolean;
   spawnableCount: number;
   isSpawnMode: boolean;
   canFoundCity: { ok: boolean; reason?: string };
-  builderAction: BuilderTileAction | null;
+  builderStatus: BuilderImprovementStatus;
+  canBuildRoad: { ok: boolean; reason?: string };
   isAiTurn: boolean;
   activeAiName: string | null;
   onRecruitUnit: (city: CityData, slot: UnitSlot, sourceEra: Era) => void;
@@ -75,10 +96,14 @@ interface BottomPanelProps {
   onPromoteUnit: (unit: UnitInstance, promoId: PromotionId) => void;
   onFoundCity: (unit: UnitInstance) => void;
   onBuildImprovement: (unit: UnitInstance) => void;
+  onBuildRoad: (unit: UnitInstance) => void;
+  onOpenTradeModal: (unit: UnitInstance) => void;
+  onCancelTradeRoute: (routeId: string) => void;
   onToggleBridgeMode: () => void;
   onToggleSpawnMode: () => void;
   onSelectCity: (city: CityData) => void;
   onOpenResearch: () => void;
+  onOpenWonders?: () => void;
   onCycleReadyUnit: () => void;
   onEndTurn: () => void;
 }
@@ -95,13 +120,18 @@ export function BottomPanel({
   garrisonedUnit,
   factions,
   ownedCities,
+  tradeRoutes,
+  wonders,
+  rifts,
+  originCityForTrader,
   readyUnitsCount,
   bridgeableCount,
   isBridgeMode,
   spawnableCount,
   isSpawnMode,
   canFoundCity,
-  builderAction,
+  builderStatus,
+  canBuildRoad,
   isAiTurn,
   activeAiName,
   onRecruitUnit,
@@ -112,10 +142,14 @@ export function BottomPanel({
   onPromoteUnit,
   onFoundCity,
   onBuildImprovement,
+  onBuildRoad,
+  onOpenTradeModal,
+  onCancelTradeRoute,
   onToggleBridgeMode,
   onToggleSpawnMode,
   onSelectCity,
   onOpenResearch,
+  onOpenWonders,
   onCycleReadyUnit,
   onEndTurn,
 }: BottomPanelProps) {
@@ -133,21 +167,43 @@ export function BottomPanel({
 
   const renderUnitInfo = (unit: UnitInstance) => {
     const isRogue = Boolean(unit.isRogue);
+    const isVoid = Boolean(unit.isVoid);
     const unitFaction = isRogue ? null : FACTIONS[unit.factionId];
     const unitFactionState = isRogue ? null : factions[unit.factionId];
     const unitEra = unit.era ?? unitFactionState?.era ?? 1;
-    const bp = getUnitBlueprintForUnit(unit, unitEra, unitFactionState?.researchedTechIds);
+    const bp = getUnitBlueprintForUnit(
+      unit,
+      unitEra,
+      unitFactionState?.researchedTechIds,
+      unitFactionState?.doctrine,
+      unitFactionState?.era ?? unitEra
+    );
     const isOwn = !isRogue && unit.factionId === playerFaction;
     const terrainTag = isRogue ? '' : getFactionTerrainTag(unit.factionId);
-    const unitFactionName = isRogue ? 'Rogue Raiders' : unitFaction?.name ?? '';
-    const unitColor = isRogue ? '#dc2626' : unitFaction?.color ?? '#c59b49';
-    const unitGlowColor = isRogue ? '#f87171' : unitFaction?.colorGlow ?? '#f2d28a';
+    const unitFactionName = isVoid
+      ? 'Abyssal Rift Host'
+      : isRogue
+      ? 'Rogue Raiders'
+      : unitFaction?.name ?? '';
+    const unitColor = isVoid ? '#9333ea' : isRogue ? '#dc2626' : unitFaction?.color ?? '#c59b49';
+    const unitGlowColor = isVoid
+      ? '#d8b4fe'
+      : isRogue
+      ? '#f87171'
+      : unitFaction?.colorGlow ?? '#f2d28a';
     const hpPct = Math.max(0, Math.min(100, Math.round((unit.hp / unit.maxHp) * 100)));
-    const isCivilianUnit = Boolean(unit.isCivilian || unit.slot === 'builder' || unit.slot === 'settler');
+    const isCivilianUnit = checkIsCivilianUnit(unit);
+    const isTrader = isTraderUnit(unit);
+    const activeTraderRoute = isTrader ? tradeRoutes.find((r) => r.unitId === unit.id) ?? null : null;
+    const activeRouteDestCity = activeTraderRoute
+      ? allCities.find((c) => c.id === activeTraderRoute.destCityId) ?? null
+      : null;
+    const formatMoveVal = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
     const canFortify = isOwn && !isAiTurn && !isCivilianUnit && unit.movesLeft > 0 && !unit.hasAttacked;
-    const canBuildBridge = isOwn && !isAiTurn && bridgeableCount > 0;
+    const canBuildBridge = isOwn && !isAiTurn && !isTrader && bridgeableCount > 0;
     const isBuilder = unit.slot === 'builder';
     const isSettler = unit.slot === 'settler';
+    const showTradeControls = isOwn && !isAiTurn && isTrader;
     const canAffordBridge = isBuilder
       ? (unit.chargesLeft ?? 0) > 0
       : playerState.gold >= BRIDGE_BUILD_GOLD_COST;
@@ -155,7 +211,8 @@ export function BottomPanel({
     const spawnCooldown = unit.abilityCooldown ?? 0;
     const canSpawnNow = hasSpawnAbility && spawnCooldown === 0 && spawnableCount > 0;
     const showFoundCity = isOwn && !isAiTurn && isSettler;
-    const showBuilderImprove = isOwn && !isAiTurn && isBuilder && builderAction !== null;
+    const showBuilderImprove = isOwn && !isAiTurn && isBuilder && builderStatus.action !== null;
+    const showBuilderRoad = isOwn && !isAiTurn && isBuilder;
     const unitPromotions = unit.promotions ?? [];
     const pendingChoices =
       isOwn && !isAiTurn && unit.pendingPromotionChoices
@@ -177,6 +234,8 @@ export function BottomPanel({
               veterancy={unit.veterancy}
               isMinion={unit.isMinion}
               isRogue={isRogue}
+              isVoid={isVoid}
+              voidTier={unit.voidTier}
               size={50}
             />
           </div>
@@ -185,8 +244,16 @@ export function BottomPanel({
               <h3 className="font-display text-xs sm:text-sm md:text-base font-bold text-[#f3ecdd] truncate">
                 {bp.name}
               </h3>
-              <span className="font-display text-[11px] sm:text-xs font-bold text-[#e2be73] shrink-0">
-                {isRogue
+              <span
+                className={`font-display text-[11px] sm:text-xs font-bold shrink-0 ${
+                  isVoid ? 'text-[#d8b4fe]' : 'text-[#e2be73]'
+                }`}
+              >
+                {isVoid
+                  ? unit.voidTier === 'dreadlord'
+                    ? 'Abyssal Dreadlord'
+                    : 'Void Demon'
+                  : isRogue
                   ? 'Hostile Raider'
                   : isCivilianUnit
                   ? 'Civilian'
@@ -255,6 +322,19 @@ export function BottomPanel({
               {unit.isFortified && (
                 <span className="text-[#34d399]">· Fortified</span>
               )}
+              {unit.slot === 'caravan' && (
+                <span className="hidden sm:inline text-[#f5c85a]">
+                  · Land Route · Range 6
+                </span>
+              )}
+              {unit.slot === 'trade_ship' && (
+                <span className="hidden sm:inline text-[#38bdf8]">
+                  · 1.5x Sea Yield · Range 10
+                </span>
+              )}
+              {activeTraderRoute && activeRouteDestCity && (
+                <span className="text-[#6ee7b7]">· Route ⇄ {activeRouteDestCity.name}</span>
+              )}
               {terrainTag && !isCivilianUnit && (
                 <span className="hidden xl:inline">
                   <span aria-hidden="true"> · </span>
@@ -286,7 +366,7 @@ export function BottomPanel({
                 <Crosshair className="w-3 h-3 text-[#e2be73]" /> {unit.range}
               </span>
               <span className="inline-flex items-center gap-1">
-                <Footprints className="w-3 h-3 text-[#34d399]" /> {unit.movesLeft}/{unit.move}
+                <Footprints className="w-3 h-3 text-[#34d399]" /> {formatMoveVal(unit.movesLeft)}/{unit.move}
               </span>
             </div>
           </div>
@@ -323,7 +403,7 @@ export function BottomPanel({
               <Footprints className="w-3.5 h-3.5 text-[#34d399]" /> Moves
             </span>
             <span className="font-mono-num font-semibold text-sm text-[#f3ecdd] mt-0.5">
-              {unit.movesLeft}/{unit.move}
+              {formatMoveVal(unit.movesLeft)}/{unit.move}
             </span>
           </div>
         </div>
@@ -332,6 +412,7 @@ export function BottomPanel({
         {(pendingChoices ||
           showFoundCity ||
           showBuilderImprove ||
+          showTradeControls ||
           canFortify ||
           canBuildBridge ||
           hasSpawnAbility ||
@@ -388,18 +469,89 @@ export function BottomPanel({
                 </span>
               </button>
             )}
-            {showBuilderImprove && builderAction && (
+            {showBuilderImprove && builderStatus.action && (
               <button
                 type="button"
+                disabled={Boolean(builderStatus.disabledReason)}
                 onClick={() => onBuildImprovement(unit)}
-                title={`${builderAction.label} (${builderAction.yieldSummary}) — Uses 1 Build Charge`}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 sm:py-2 rounded-xs border border-[#34d399] bg-[#10261d] text-[11px] sm:text-xs font-semibold text-[#a7f3d0] hover:border-[#6ee7b7] hover:bg-[#143326] transition-colors cursor-pointer whitespace-nowrap"
+                title={
+                  builderStatus.disabledReason ??
+                  `${builderStatus.action.label} (${builderStatus.action.yieldSummary}) — Uses 1 Build Charge`
+                }
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 sm:py-2 rounded-xs border text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
+                  builderStatus.disabledReason
+                    ? 'border-[#332c20] bg-[#10131a] text-[#78716c] cursor-not-allowed'
+                    : 'border-[#34d399] bg-[#10261d] text-[#a7f3d0] hover:border-[#6ee7b7] hover:bg-[#143326] cursor-pointer'
+                }`}
               >
                 <Sprout className="w-3.5 h-3.5 text-[#34d399] shrink-0" />
                 <span>
-                  {builderAction.label} ({builderAction.yieldSummary})
+                  {builderStatus.disabledReason
+                    ? `${builderStatus.action.label} (Own Territory)`
+                    : `${builderStatus.action.label} (${builderStatus.action.yieldSummary})`}
                 </span>
               </button>
+            )}
+            {showBuilderRoad && (
+              <button
+                type="button"
+                disabled={!canBuildRoad.ok}
+                onClick={() => onBuildRoad(unit)}
+                title={
+                  canBuildRoad.ok
+                    ? 'Construct a permanent Road on this land hex (reduces movement cost to 0.5)'
+                    : canBuildRoad.reason
+                }
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 sm:py-2 rounded-xs border text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
+                  canBuildRoad.ok
+                    ? 'border-[#e2be73] bg-[#211c11] text-[#f5d78e] hover:border-[#f5d78e] hover:bg-[#2d2515] cursor-pointer'
+                    : 'border-[#332c20] bg-[#10131a] text-[#78716c] cursor-not-allowed'
+                }`}
+              >
+                <Route className="w-3.5 h-3.5 text-[#e2be73] shrink-0" />
+                <span>
+                  {canBuildRoad.reason === 'Road already built here' ? 'Road Built' : 'Build Road'}
+                </span>
+              </button>
+            )}
+            {showTradeControls && (
+              <>
+                <button
+                  type="button"
+                  disabled={!activeTraderRoute && !originCityForTrader}
+                  onClick={() => onOpenTradeModal(unit)}
+                  title={
+                    activeTraderRoute
+                      ? 'View or switch active trade route'
+                      : originCityForTrader
+                      ? `Open trade destinations from ${originCityForTrader.name}`
+                      : 'Move trader into or near a friendly city to establish a route'
+                  }
+                  className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 sm:py-2 rounded-xs border text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
+                    activeTraderRoute || originCityForTrader
+                      ? 'border-[#e2be73] bg-[#2a2211] text-[#f5d78e] hover:border-[#f5d78e] hover:bg-[#382d16] cursor-pointer'
+                      : 'border-[#332c20] bg-[#10131a] text-[#78716c] cursor-not-allowed'
+                  }`}
+                >
+                  <Compass className="w-3.5 h-3.5 text-[#e2be73] shrink-0" />
+                  <span>
+                    {activeTraderRoute
+                      ? 'Trade Route (Active)'
+                      : originCityForTrader
+                      ? 'Establish Trade Route'
+                      : 'Move to City for Route'}
+                  </span>
+                </button>
+                {activeTraderRoute && (
+                  <button
+                    type="button"
+                    onClick={() => onCancelTradeRoute(activeTraderRoute.id)}
+                    className="inline-flex items-center justify-center min-h-[38px] px-2.5 py-1.5 rounded-xs border border-[#7f1d1d] bg-[#261114] text-[11px] sm:text-xs font-semibold text-[#fecaca] hover:border-[#ef4444] cursor-pointer whitespace-nowrap"
+                  >
+                    Cancel Route
+                  </button>
+                )}
+              </>
             )}
             {hasSpawnAbility && (
               <button
@@ -488,10 +640,10 @@ export function BottomPanel({
   };
 
   const renderCityPanel = (city: CityData) => {
-    const recruitOptions = getCityRecruitOptions(playerState, city);
+    const recruitOptions = getCityRecruitOptions(playerState, city, grid, tradeRoutes);
     const militaryOptions = recruitOptions.filter((o) => !o.blueprint.isCivilian);
     const civilianOptions = recruitOptions.filter((o) => o.blueprint.isCivilian);
-    const cityOut = getCityOutput(city, playerFaction, grid, allCities);
+    const cityOut = getCityOutput(city, playerFaction, grid, allCities, tradeRoutes, playerState, wonders);
     const goldCost = getCityGoldUpgradeCost(city);
     const defCost = getCityDefenseUpgradeCost(city);
     const isOccupied = garrisonedUnit !== null;
@@ -506,9 +658,13 @@ export function BottomPanel({
       !isAiTurn &&
       playerState.gold >= ASCENSION_GOLD_COST;
     const constructedBuilding = city.building ? CITY_BUILDINGS[city.building] : null;
+    const activeWonderDef = city.activeWonder ? WONDER_BY_ID[city.activeWonder.wonderId] : null;
     const pop = city.population ?? 1;
     const food = city.food ?? 0;
     const foodNeeded = city.foodNeeded ?? 12;
+    const borderProgress = city.borderProgress ?? 0;
+    const borderNeeded = city.borderNeeded ?? 45;
+    const borderGain = getCityBorderGain(cityOut);
 
     const slotTag = (slot: UnitSlot) => {
       switch (slot) {
@@ -526,6 +682,10 @@ export function BottomPanel({
           return 'Builder';
         case 'settler':
           return 'Settler';
+        case 'caravan':
+          return 'Caravan';
+        case 'trade_ship':
+          return 'Trade Ship';
       }
     };
 
@@ -542,7 +702,7 @@ export function BottomPanel({
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 sm:gap-2">
               <span
-                title={`City Population ${pop} (+${pop * 2}G, +${pop}S/t · Expands border every 2 Pop)`}
+                title={`City Population ${pop} (+${pop * 2}G, +${pop}S/t)`}
                 className="inline-flex items-center justify-center min-w-[20px] h-[20px] px-1 rounded-xs border border-[#34d399] bg-[#0f261d] font-mono-num text-[11px] font-bold text-[#6ee7b7] shrink-0"
               >
                 {pop}
@@ -570,6 +730,24 @@ export function BottomPanel({
               <span className="text-[#6ee7b7]" title="Food Growth Progress">
                 Food {food}/{foodNeeded} (+{cityOut.food})
               </span>
+              <span aria-hidden="true">·</span>
+              <span
+                className="text-[#c4b5fd]"
+                title={`Cultural Border Expansion Progress (+${borderGain}/t from Food, Gold & Science)`}
+              >
+                Borders {borderProgress}/{borderNeeded} (+{borderGain})
+              </span>
+              {cityOut.production > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className="text-[#fbbf24]"
+                    title="Domestic Trade Production: discounts unit & building gold costs and repairs walls"
+                  >
+                    +{cityOut.production}P
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
@@ -685,14 +863,19 @@ export function BottomPanel({
             </span>
             {civilianOptions.map((opt) => {
               const bp = opt.blueprint;
-              const affordable = playerState.gold >= bp.cost && !isOccupied && !isAiTurn;
+              const unlocked = opt.unlocked;
+              const affordable = unlocked && playerState.gold >= bp.cost && !isOccupied && !isAiTurn;
               return (
                 <button
                   key={`civ-${bp.slot}`}
                   type="button"
                   disabled={!affordable}
                   onClick={() => onRecruitUnit(city, bp.slot, opt.sourceEra)}
-                  title={`${bp.name} — ${bp.roleLabel}`}
+                  title={
+                    unlocked
+                      ? `${bp.name} — ${bp.roleLabel}`
+                      : `${bp.name} requires ${opt.requiredTechName ?? 'Coastal City'}`
+                  }
                   className={`inline-flex items-center gap-1.5 min-h-[28px] px-2 py-0.5 rounded-xs border text-[11px] transition-colors whitespace-nowrap shrink-0 ${
                     affordable
                       ? 'border-[#34d399]/60 bg-[#0e2019] text-[#d1fae5] hover:border-[#6ee7b7] cursor-pointer'
@@ -700,7 +883,9 @@ export function BottomPanel({
                   }`}
                 >
                   <span className="font-display font-semibold">{bp.name}</span>
-                  <span className="font-mono-num text-[#e2be73]">{bp.cost}G</span>
+                  <span className="font-mono-num text-[#e2be73]">
+                    {unlocked ? `${bp.cost}G` : opt.requiredTechName ?? 'Locked'}
+                  </span>
                 </button>
               );
             })}
@@ -725,7 +910,13 @@ export function BottomPanel({
               </div>
             ) : unlockedBuildings.length > 0 ? (
               unlockedBuildings.map((b) => {
-                const canBuild = !isAiTurn && playerState.gold >= b.cost;
+                const discountedCost = getCityBuildingOrCivilianCost(
+                  b.cost,
+                  city,
+                  tradeRoutes,
+                  playerState
+                );
+                const canBuild = !isAiTurn && playerState.gold >= discountedCost;
                 return (
                   <button
                     key={b.id}
@@ -744,7 +935,7 @@ export function BottomPanel({
                     }`}
                   >
                     <span className="font-display font-semibold">{b.name}</span>
-                    <span className="font-mono-num text-[#e2be73]">{b.cost}G</span>
+                    <span className="font-mono-num text-[#e2be73]">{discountedCost}G</span>
                   </button>
                 );
               })
@@ -796,6 +987,37 @@ export function BottomPanel({
                 )}
               </>
             )}
+
+            {(city.activeWonder || onOpenWonders) && (
+              <>
+                <span className="h-3.5 w-px bg-[#4a3b20] mx-0.5 shrink-0" />
+                {city.activeWonder && activeWonderDef ? (
+                  <button
+                    type="button"
+                    onClick={onOpenWonders}
+                    title={`Constructing ${activeWonderDef.name} (${city.activeWonder.turnsDone}/${city.activeWonder.turnsRequired} turns)`}
+                    className="inline-flex items-center gap-1.5 min-h-[28px] px-2.5 py-0.5 rounded-xs border border-[#e2be73] bg-[#241c0d] text-[11px] text-[#f5d78e] hover:brightness-115 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Landmark className="w-3 h-3 text-[#f5d78e] shrink-0" />
+                    <span className="font-display font-bold">{activeWonderDef.name}</span>
+                    <span className="font-mono-num text-[#fcd34d]">
+                      {city.activeWonder.turnsDone}/{city.activeWonder.turnsRequired}t
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isAiTurn}
+                    onClick={onOpenWonders}
+                    title="Commission a global World Wonder in this city"
+                    className="inline-flex items-center gap-1.5 min-h-[28px] px-2 py-0.5 rounded-xs border border-[#6b532b] bg-[#171920] text-[11px] font-display font-semibold text-[#e2be73] hover:border-[#f5d78e] hover:text-[#fef3c7] disabled:opacity-45 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Landmark className="w-3 h-3 text-[#e2be73] shrink-0" />
+                    <span>World Wonders</span>
+                  </button>
+                )}
+              </>
+            )}
           </div>
         </div>
 
@@ -837,6 +1059,10 @@ export function BottomPanel({
       );
     }
 
+    const activeRift = selectedTile
+      ? (rifts ?? []).find((r) => r.hp > 0 && r.col === selectedTile.col && r.row === selectedTile.row) ?? null
+      : null;
+    const tileWonder = selectedTile?.wonderId ? WONDER_BY_ID[selectedTile.wonderId] : null;
     const terrainLabel = selectedTile
       ? selectedTile.hasBridge
         ? 'Stone Bridge'
@@ -864,9 +1090,28 @@ export function BottomPanel({
                   · Pop {selectedCity.population ?? 1} ·{' '}
                   {selectedCity.owner ? FACTIONS[selectedCity.owner].name : 'Neutral Fortress'}
                 </span>
+                {tileWonder && (
+                  <span className="text-[11px] sm:text-xs font-semibold text-[#f5d78e]">
+                    · Wonder: {tileWonder.name}
+                  </span>
+                )}
               </div>
               <p className="text-[11px] sm:text-xs text-[#9ca3af] font-mono-num mt-0.5 sm:mt-1">
                 Fortress HP {selectedCity.hp}/{selectedCity.maxHp} · Defense Bonus +{defBonus}
+              </p>
+            </>
+          ) : activeRift ? (
+            <>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-display text-xs sm:text-sm font-bold text-[#e9d5ff]">
+                  Abyssal Rift Portal
+                </h3>
+                <span className="text-[11px] sm:text-xs font-semibold text-[#f87171]">
+                  · Spawns Void Demons · {terrainLabel}
+                </span>
+              </div>
+              <p className="text-[11px] sm:text-xs text-[#d6cbb3] font-mono-num mt-0.5 sm:mt-1">
+                Portal HP {activeRift.hp}/{activeRift.maxHp} · Def {activeRift.defense} · Seal Bounty: +{RIFT_DESTROY_GOLD}G, +{RIFT_DESTROY_SCIENCE}S, +{RIFT_DESTROY_SCORE} Score
               </p>
             </>
           ) : (
@@ -875,6 +1120,11 @@ export function BottomPanel({
                 <h3 className="font-display text-xs sm:text-sm font-bold text-[#f3ecdd]">
                   {terrainLabel}
                 </h3>
+                {tileWonder && (
+                  <span className="text-[11px] sm:text-xs font-semibold text-[#f5d78e]">
+                    · World Wonder: {tileWonder.name} ({tileWonder.effectsSummary[0]})
+                  </span>
+                )}
                 {improvementInfo && (
                   <span className="text-[11px] sm:text-xs font-medium text-[#6ee7b7]">
                     · {improvementInfo}

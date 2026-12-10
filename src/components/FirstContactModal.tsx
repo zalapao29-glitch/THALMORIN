@@ -1,10 +1,13 @@
-import { Handshake, Swords } from 'lucide-react';
+import { Crown, Handshake, Swords } from 'lucide-react';
+import { DOCTRINES, getDoctrineAlignment, getDoctrineTierForEra } from '../data/doctrines';
 import { FACTIONS } from '../game/factions';
-import { FactionId } from '../game/types';
+import { FactionId, FactionState } from '../game/types';
 import { FactionSpritePreview } from './FactionSpritePreview';
 
 interface FirstContactModalProps {
   factionId: FactionId | null;
+  playerState?: FactionState;
+  targetState?: FactionState;
   onDeclareWar: (factionId: FactionId) => void;
   onGreetInPeace: (factionId: FactionId) => void;
 }
@@ -26,11 +29,16 @@ const FACTION_GREETINGS: Record<FactionId, string> = {
 
 export function FirstContactModal({
   factionId,
+  playerState,
+  targetState,
   onDeclareWar,
   onGreetInPeace,
 }: FirstContactModalProps) {
   if (!factionId) return null;
   const faction = FACTIONS[factionId];
+  const docDef = targetState?.doctrine ? DOCTRINES[targetState.doctrine] : null;
+  const docTier = targetState?.doctrine ? getDoctrineTierForEra(targetState.era) : 0;
+  const docAlign = getDoctrineAlignment(playerState?.doctrine, targetState?.doctrine);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
@@ -65,6 +73,33 @@ export function FirstContactModal({
             <p className="text-xs text-[#cbd5e1] mt-1 leading-relaxed">
               {faction.traitDescription}
             </p>
+            {docDef && (
+              <div className="mt-2 flex items-center gap-2 flex-wrap">
+                <span
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs text-[10px] font-display font-bold uppercase tracking-wider border"
+                  style={{
+                    borderColor: docDef.borderHex,
+                    backgroundColor: docDef.surfaceHex,
+                    color: docDef.accentHex,
+                  }}
+                >
+                  <Crown className="w-3 h-3 shrink-0" />
+                  <span>
+                    {docDef.name} · Tier {docTier === 3 ? 'III' : docTier === 2 ? 'II' : 'I'}
+                  </span>
+                </span>
+                {docAlign === 'same' && (
+                  <span className="text-[10px] font-semibold text-[#6ee7b7]">
+                    +30 Kindred Doctrine
+                  </span>
+                )}
+                {docAlign === 'opposed' && (
+                  <span className="text-[10px] font-semibold text-[#fca5a5]">
+                    -25 Opposing Doctrine
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

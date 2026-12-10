@@ -64,20 +64,7 @@ function fbm2D(x: number, y: number, seed: number): number {
   return n1 + n2 + n3;
 }
 
-const NEUTRAL_CITY_NAMES = [
-  'Ashenvale Hold',
-  'Blackcrag Keep',
-  'Oakhaven Bastion',
-  'Cinderwatch',
-  'Frostspire',
-  'Greyfort',
-  'Stormgate',
-  'Ravenhall',
-  'Mirewatch',
-  'Ironcross',
-];
-
-const CAPITAL_NAMES: Record<FactionId, string> = {
+export const CAPITAL_NAMES: Record<FactionId, string> = {
   terran: 'Valengrad',
   sylvan: 'Aethelgard',
   devourer: 'Gorgon Maw',
@@ -86,10 +73,17 @@ const CAPITAL_NAMES: Record<FactionId, string> = {
   draconic: 'Pyrepeak',
 };
 
+export interface StartingSpawn {
+  owner: FactionId;
+  col: number;
+  row: number;
+}
+
 export interface GeneratedMap {
   seedCode: string;
   grid: HexTile[][];
   cities: CityData[];
+  startingSpawns: StartingSpawn[];
 }
 
 export function generateBattleMap(
@@ -101,7 +95,7 @@ export function generateBattleMap(
   const numericSeed = hashSeedCode(seedCode);
   const rand = seededRandom(numericSeed);
 
-  // Pick a balanced triangular capital layout variant based on seed
+  // Pick a balanced triangular nomadic spawn layout variant based on seed
   const layouts: [{ col: number; row: number }, { col: number; row: number }, { col: number; row: number }][] = [
     [
       { col: 1, row: 9 },
@@ -126,68 +120,14 @@ export function generateBattleMap(
   ];
 
   const chosenLayout = layouts[Math.floor(rand() * layouts.length)];
-  const capitalCoords: { col: number; row: number; owner: FactionId }[] = [
+  const startingSpawns: StartingSpawn[] = [
     { ...chosenLayout[0], owner: playerFaction },
     { ...chosenLayout[1], owner: aiFactions[0] },
     { ...chosenLayout[2], owner: aiFactions[1] },
   ];
 
-  const cityCoords = new Set<string>(capitalCoords.map((c) => hexKey(c.col, c.row)));
-  const cities: CityData[] = capitalCoords.map((cap, idx) => ({
-    id: `city_cap_${idx}`,
-    name: CAPITAL_NAMES[cap.owner],
-    col: cap.col,
-    row: cap.row,
-    owner: cap.owner,
-    hp: 150,
-    maxHp: 150,
-    goldLevel: 1,
-    defenseLevel: 1,
-    population: 1,
-    food: 0,
-    foodNeeded: 12,
-    building: null,
-    isCapital: true,
-    originalOwner: cap.owner,
-  }));
-
-  // Shuffle neutral city names & place 6 well-spaced neutral fortresses
-  const shuffledNames = [...NEUTRAL_CITY_NAMES];
-  for (let i = shuffledNames.length - 1; i > 0; i--) {
-    const j = Math.floor(rand() * (i + 1));
-    [shuffledNames[i], shuffledNames[j]] = [shuffledNames[j], shuffledNames[i]];
-  }
-
-  let attempts = 0;
-  let neutralIdx = 0;
-  while (neutralIdx < 6 && attempts < 240) {
-    attempts++;
-    const col = 2 + Math.floor(rand() * (GRID_COLS - 4));
-    const row = 1 + Math.floor(rand() * (GRID_ROWS - 2));
-    const k = hexKey(col, row);
-    if (cityCoords.has(k)) continue;
-    const tooClose = cities.some((c) => hexDistance({ col, row }, { col: c.col, row: c.row }) < 3);
-    if (tooClose) continue;
-
-    cityCoords.add(k);
-    cities.push({
-      id: `city_neu_${neutralIdx}`,
-      name: shuffledNames[neutralIdx % shuffledNames.length],
-      col,
-      row,
-      owner: null,
-      hp: 100,
-      maxHp: 100,
-      goldLevel: 1,
-      defenseLevel: 1,
-      population: 1,
-      food: 0,
-      foodNeeded: 12,
-      building: null,
-      isCapital: false,
-    });
-    neutralIdx++;
-  }
+  const spawnCoords = new Set<string>(startingSpawns.map((s) => hexKey(s.col, s.row)));
+  const cities: CityData[] = [];
 
   // Smooth FBM Elevation & Moisture Biomes
   const elevOffsetX = rand() * 50;
@@ -233,7 +173,7 @@ export function generateBattleMap(
   const riverCoords: { col: number; row: number }[] = [];
   for (let row = 0; row < GRID_ROWS; row++) {
     const k = hexKey(riverCol, row);
-    if (!cityCoords.has(k)) {
+    if (!spawnCoords.has(k)) {
       grid[row][riverCol].terrain = 'water';
       grid[row][riverCol].elevation = -1;
       riverCoords.push({ col: riverCol, row });
@@ -242,15 +182,14 @@ export function generateBattleMap(
     const drift = rand();
     if (drift < 0.36 && riverCol > 3) {
       riverCol--;
-      // Connect corner step diagonally/horizontally so river renders as continuous path
-      if (!cityCoords.has(hexKey(riverCol, row)) && rand() < 0.6) {
+      if (!spawnCoords.has(hexKey(riverCol, row)) && rand() < 0.6) {
         grid[row][riverCol].terrain = 'water';
         grid[row][riverCol].elevation = -1;
         riverCoords.push({ col: riverCol, row });
       }
     } else if (drift > 0.64 && riverCol < GRID_COLS - 4) {
       riverCol++;
-      if (!cityCoords.has(hexKey(riverCol, row)) && rand() < 0.6) {
+      if (!spawnCoords.has(hexKey(riverCol, row)) && rand() < 0.6) {
         grid[row][riverCol].terrain = 'water';
         grid[row][riverCol].elevation = -1;
         riverCoords.push({ col: riverCol, row });
@@ -261,7 +200,7 @@ export function generateBattleMap(
   // Spawn natural Marsh wetlands & Forest fringes adjacent to the river
   for (const rc of riverCoords) {
     for (const nb of getNeighbors(rc.col, rc.row)) {
-      if (cityCoords.has(hexKey(nb.col, nb.row))) continue;
+      if (spawnCoords.has(hexKey(nb.col, nb.row))) continue;
       const t = grid[nb.row][nb.col];
       if (t.terrain === 'plains' && rand() < 0.34) {
         t.terrain = rand() < 0.62 ? 'marsh' : 'forest';
@@ -273,44 +212,46 @@ export function generateBattleMap(
   // Optional secondary marshy lake pocket (generated before bridge placement)
   const lakeCol = 2 + Math.floor(rand() * (GRID_COLS - 4));
   const lakeRow = 2 + Math.floor(rand() * (GRID_ROWS - 4));
-  if (!cityCoords.has(hexKey(lakeCol, lakeRow))) {
+  if (!spawnCoords.has(hexKey(lakeCol, lakeRow))) {
     grid[lakeRow][lakeCol].terrain = 'water';
     grid[lakeRow][lakeCol].elevation = -1;
     for (const nb of getNeighbors(lakeCol, lakeRow)) {
-      if (!cityCoords.has(hexKey(nb.col, nb.row)) && grid[nb.row][nb.col].terrain === 'plains' && rand() < 0.45) {
+      if (
+        !spawnCoords.has(hexKey(nb.col, nb.row)) &&
+        grid[nb.row][nb.col].terrain === 'plains' &&
+        rand() < 0.45
+      ) {
         grid[nb.row][nb.col].terrain = 'marsh';
       }
     }
   }
 
-  // Place cities & ensure capitals are well-opened
-  for (const city of cities) {
-    grid[city.row][city.col].terrain = 'city';
-    grid[city.row][city.col].elevation = 1;
-    grid[city.row][city.col].hasBridge = false;
-    grid[city.row][city.col].owner = city.owner;
-    grid[city.row][city.col].ownerCityId = city.id;
+  // Ensure nomadic spawn hexes are settleable land and surrounded by open terrain for starting units
+  for (const sp of startingSpawns) {
+    const centerTile = grid[sp.row][sp.col];
+    if (centerTile.terrain === 'water' || centerTile.terrain === 'mountain') {
+      centerTile.terrain = 'plains';
+      centerTile.elevation = 0;
+      centerTile.hasBridge = false;
+    }
 
-    if (city.isCapital) {
-      let openCount = 0;
-      const nbs = getNeighbors(city.col, city.row);
+    let openCount = 0;
+    const nbs = getNeighbors(sp.col, sp.row);
+    for (const nb of nbs) {
+      const t = grid[nb.row][nb.col];
+      if (t.terrain !== 'mountain' && t.terrain !== 'water') {
+        openCount++;
+      }
+    }
+    if (openCount < 4) {
       for (const nb of nbs) {
         const t = grid[nb.row][nb.col];
-        if (t.terrain !== 'mountain' && (t.terrain !== 'water' || t.hasBridge)) {
+        if (t.terrain === 'mountain' || t.terrain === 'water') {
+          t.terrain = 'plains';
+          t.elevation = 0;
+          t.hasBridge = false;
           openCount++;
-        }
-      }
-      if (openCount < 3) {
-        for (const nb of nbs) {
-          if (cityCoords.has(hexKey(nb.col, nb.row))) continue;
-          const t = grid[nb.row][nb.col];
-          if (t.terrain === 'mountain' || t.terrain === 'water') {
-            t.terrain = 'plains';
-            t.elevation = 0;
-            t.hasBridge = false;
-            openCount++;
-            if (openCount >= 4) break;
-          }
+          if (openCount >= 4) break;
         }
       }
     }
@@ -383,8 +324,8 @@ export function generateBattleMap(
     }
   }
 
-  // Guarantee full land connectivity across all cities via BFS
-  const start = cities[0];
+  // Guarantee full land connectivity across all starting spawn zones via BFS
+  const start = startingSpawns[0];
   const visited = new Set<string>([hexKey(start.col, start.row)]);
   const queue = [{ col: start.col, row: start.row }];
   while (queue.length > 0) {
@@ -400,14 +341,14 @@ export function generateBattleMap(
     }
   }
 
-  for (const c of cities) {
-    if (visited.has(hexKey(c.col, c.row))) continue;
+  for (const sp of startingSpawns) {
+    if (visited.has(hexKey(sp.col, sp.row))) continue;
     let cur = { col: start.col, row: start.row };
     let safety = 0;
-    while ((cur.col !== c.col || cur.row !== c.row) && safety < 48) {
+    while ((cur.col !== sp.col || cur.row !== sp.row) && safety < 48) {
       safety++;
       const nbs = getNeighbors(cur.col, cur.row);
-      nbs.sort((a, b) => hexDistance(a, c) - hexDistance(b, c));
+      nbs.sort((a, b) => hexDistance(a, sp) - hexDistance(b, sp));
       const next = nbs[0];
       const tile = grid[next.row][next.col];
       if (tile.terrain === 'mountain') {
@@ -425,23 +366,21 @@ export function generateBattleMap(
     }
   }
 
-  // Spawn 2-3 neutral Rogue Encampments in remote corners / edges away from starting capitals
-  const startingCapitals = cities.filter((c) => c.isCapital);
+  // Spawn 2-3 neutral Rogue Encampments in remote corners / edges away from starting spawns
   const campCandidates: { col: number; row: number; score: number }[] = [];
   for (let row = 0; row < GRID_ROWS; row++) {
     for (let col = 0; col < GRID_COLS; col++) {
       const tile = grid[row][col];
       if (tile.terrain !== 'plains' && tile.terrain !== 'forest' && tile.terrain !== 'marsh') continue;
-      if (cities.some((c) => hexDistance({ col, row }, c) < 2)) continue;
-      const minCapDist = Math.min(
-        ...startingCapitals.map((cap) => hexDistance({ col, row }, cap))
+      const minSpawnDist = Math.min(
+        ...startingSpawns.map((sp) => hexDistance({ col, row }, sp))
       );
-      if (minCapDist < 4) continue;
+      if (minSpawnDist < 4) continue;
 
       const edgeScore =
         (col <= 2 || col >= GRID_COLS - 3 ? 3 : 0) +
         (row <= 1 || row >= GRID_ROWS - 2 ? 3 : 0) +
-        minCapDist * 0.6 +
+        minSpawnDist * 0.6 +
         rand() * 1.5;
       campCandidates.push({ col, row, score: edgeScore });
     }
@@ -467,15 +406,14 @@ export function generateBattleMap(
       const tile = grid[row][col];
       if (tile.terrain !== 'plains' && tile.terrain !== 'forest' && tile.terrain !== 'marsh') continue;
       if (tile.rogueCamp) continue;
-      if (cities.some((c) => c.col === col && c.row === row)) continue;
-      const minCapDist = Math.min(
-        ...startingCapitals.map((cap) => hexDistance({ col, row }, cap))
+      if (spawnCoords.has(hexKey(col, row))) continue;
+      const minSpawnDist = Math.min(
+        ...startingSpawns.map((sp) => hexDistance({ col, row }, sp))
       );
-      if (minCapDist < 3) continue;
-      ruinCandidates.push({ col, row, randKey: rand(), capDist: minCapDist });
+      if (minSpawnDist < 3) continue;
+      ruinCandidates.push({ col, row, randKey: rand(), capDist: minSpawnDist });
     }
   }
-  // Prefer unexplored tiles (distance >= 4 from capitals) first
   ruinCandidates.sort((a, b) => {
     const aUnexp = a.capDist >= 4 ? 1 : 0;
     const bUnexp = b.capDist >= 4 ? 1 : 0;
@@ -491,5 +429,5 @@ export function generateBattleMap(
     placedRuins.push({ col: cand.col, row: cand.row });
   }
 
-  return { seedCode, grid, cities };
+  return { seedCode, grid, cities, startingSpawns };
 }
